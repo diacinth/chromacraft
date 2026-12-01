@@ -1,0 +1,92 @@
+#[derive(Clone, Copy, PartialEq)]
+pub enum Language {
+    Zh,
+    En,
+}
+
+pub struct Strings {
+    pub app_name: &'static str,
+    pub pick_btn: &'static str,
+    pub palette_btn: &'static str,
+    pub palette_window_title: &'static str,
+    pub mode_label: &'static str,
+    pub basic_colors: &'static str,
+    pub ok_btn: &'static str,
+    pub cancel_btn: &'static str,
+    pub copied: &'static str,
+    pub lang_btn: &'static str,
+
+    // RGB
+    pub red: &'static str,
+    pub green: &'static str,
+    pub blue: &'static str,
+
+    // HSV / HSL
+    pub hue: &'static str,
+    pub sat: &'static str,
+    pub val: &'static str,
+    pub lit: &'static str,
+
+    // CMYK
+    pub cyan: &'static str,
+    pub magenta: &'static str,
+    pub yellow: &'static str,
+    pub black: &'static str,
+}
+
+pub fn get_text(lang: Language) -> Strings {
+    match lang {
+        Language::Zh => Strings {
+            app_name: "炫彩取色器",
+            pick_btn: "🖌 取色",
+            palette_btn: "🎨 调色板",
+            palette_window_title: "编辑颜色",
+            mode_label: "模式:",
+            basic_colors: "基本颜色",
+            ok_btn: "确定",
+            cancel_btn: "取消",
+            copied: "已复制到剪贴板！",
+            lang_btn: "English",
+
+            red: "红:",
+            green: "绿:",
+            blue: "蓝:",
+
+            hue: "色相:",
+            sat: "饱和度:",
+            val: "明度:",
+            lit: "亮度:",
+
+            cyan: "青:",
+            magenta: "品红:",
+            yellow: "黄:",
+            black: "黑:",
+        },
+        Language::En => Strings {
+            app_name: "ChromaCraft Color Picker",
+            pick_btn: "🖌 Pick",
+            palette_btn: "🎨 Palette",
+            palette_window_title: "Edit colors",
+            mode_label: "Mode:",
+            basic_colors: "Basic colors",
+            ok_btn: "OK",
+            cancel_btn: "Cancel",
+            copied: "Copied to clipboard!",
+            lang_btn: "中文",
+
+            red: "Red:",
+            green: "Green:",
+            blue: "Blue:",
+
+            hue: "Hue:",
+            sat: "Sat:",
+            val: "Value:",
+            lit: "Light:",
+
+            cyan: "Cyan:",
+            magenta: "Mag:",
+            yellow: "Yellow:",
+            black: "Black:",
+        },
+    }
+}

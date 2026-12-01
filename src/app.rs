@@ -1,0 +1,809 @@
+use crate::color::{ColorModel, BASIC_SWATCHES_META};
+use crate::i18n::{get_text, Language};
+use crate::screen::ScreenTracker;
+use arboard::Clipboard;
+use eframe::egui::{
+    self, Color32, CornerRadius, Pos2, Rect, RichText, Stroke, StrokeKind, Vec2, ViewportId,
+};
+use std::collections::VecDeque;
+
+#[derive(PartialEq)]
+pub enum AppMode {
+    Picking,
+    Detail,
+}
+
+#[derive(PartialEq, Clone, Copy)]
+pub enum PaletteInputMode {
+    Rgb,
+    Hsv,
+    Hsl,
+    Cmyk,
+}
+
+pub struct ChromaApp {
+    pub mode: AppMode,
+    pub initial_launch: bool,
+    pub current_color: ColorModel,
+    pub history: VecDeque<ColorModel>,
+    pub lang: Language,
+
+    // 主面板绑定的 5 大核心颜色输入框
+    pub hex_input: String,
+    pub rgb_input: String,
+    pub hsl_input: String,
+    pub hsv_input: String,
+    pub cmyk_input: String,
+
+    // 调色板状态
+    pub show_palette_window: bool,
+    pub temp_palette_color: ColorModel,
+    pub palette_input_mode: PaletteInputMode,
+    pub main_window_rect: Option<Rect>,
+    pub main_minimized: bool,
+
+    pub toast_msg: Option<(String, std::time::Instant)>,
+}
+
+impl Default for ChromaApp {
+    fn default() -> Self {
+        let initial = ColorModel::new(10, 86, 135);
+        let mut history = VecDeque::new();
+        history.push_back(initial);
+        history.push_back(ColorModel::new(235, 87, 87));
+        history.push_back(ColorModel::new(39, 174, 96));
+        history.push_back(ColorModel::new(242, 201, 76));
+        history.push_back(ColorModel::new(155, 81, 224));
+
+        let mut app = Self {
+            mode: AppMode::Picking,
+            initial_launch: true,
+            current_color: initial,
+            temp_palette_color: initial,
+            palette_input_mode: PaletteInputMode::Rgb,
+            history,
+            lang: Language::Zh,
+            hex_input: String::new(),
+            rgb_input: String::new(),
+            hsl_input: String::new(),
+            hsv_input: String::new(),
+            cmyk_input: String::new(),
+            show_palette_window: false,
+            main_window_rect: None,
+            main_minimized: false,
+            toast_msg: None,
+        };
+        app.sync_inputs_from_color();
+        app
+    }
+}
+
+impl ChromaApp {
+    pub fn sync_inputs_from_color(&mut self) {
+        self.hex_input = self.current_color.to_hex();
+        self.rgb_input = self.current_color.to_rgb_str();
+        self.hsl_input = self.current_color.to_hsl_str();
+        self.hsv_input = self.current_color.to_hsv_str();
+        self.cmyk_input = self.current_color.to_cmyk_str();
+    }
+
+    pub fn set_color(&mut self, color: ColorModel) {
+        self.current_color = color;
+        self.temp_palette_color = color;
+        self.sync_inputs_from_color();
+        if !self.history.contains(&color) {
+            if self.history.len() >= 7 {
+                self.history.pop_back();
+            }
+            self.history.push_front(color);
+        }
+    }
+}
+
+impl eframe::App for ChromaApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        let t = get_text(self.lang);
+
+        ctx.set_visuals(egui::Visuals::light());
+
+        // 监听主窗口最小化状态
+        self.main_minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
+
+        match self.mode {
+            AppMode::Picking => {
+                ctx.request_repaint();
+
+                // ESC 键取消
+                if ScreenTracker::is_escape_pressed() {
+                    if self.initial_launch {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        return;
+                    } else {
+                        self.mode = AppMode::Detail;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(true));
+                        // 主窗口加宽至 430，从容容纳 CMYK 全字符
+                        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(430.0, 395.0)));
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Resizable(false));
+                        return;
+                    }
+                }
+
+                let (mouse_x, mouse_y, color) = ScreenTracker::get_cursor_pixel();
+                self.current_color = color;
+
+                ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(130.0, 40.0)));
+                ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(
+                    mouse_x as f32 + 18.0,
+                    mouse_y as f32 + 18.0,
+                )));
+
+                let painter = ui.painter().clone();
+                let rect = ui.available_rect_before_wrap();
+
+                painter.rect_filled(rect, CornerRadius::same(10), Color32::WHITE);
+                painter.rect_stroke(
+                    rect,
+                    CornerRadius::same(10),
+                    Stroke::new(1.2, Color32::from_rgb(0, 120, 240)),
+                    StrokeKind::Outside,
+                );
+
+                ui.horizontal_centered(|ui| {
+                    ui.add_space(8.0);
+                    let (c_rect, _) = ui.allocate_exact_size(Vec2::new(24.0, 24.0), egui::Sense::hover());
+                    ui.painter().rect_filled(c_rect, CornerRadius::same(6), color.to_color32());
+                    ui.painter().rect_stroke(
+                        c_rect,
+                        CornerRadius::same(6),
+                        Stroke::new(1.0, Color32::from_black_alpha(35)),
+                        StrokeKind::Outside,
+                    );
+
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new(color.to_hex().to_lowercase())
+                            .font(egui::FontId::monospace(15.0))
+                            .strong()
+                            .color(Color32::from_rgb(25, 30, 40)),
+                    );
+                });
+
+                if ScreenTracker::is_left_clicked() {
+                    self.set_color(color);
+                    self.initial_launch = false;
+                    self.mode = AppMode::Detail;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(true));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(430.0, 395.0)));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Resizable(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Title(t.app_name.to_string()));
+                }
+            }
+
+            AppMode::Detail => {
+                self.main_window_rect = ctx.input(|i| i.viewport().outer_rect);
+
+                let painter = ui.painter().clone();
+                painter.rect_filled(
+                    ui.available_rect_before_wrap(),
+                    CornerRadius::ZERO,
+                    Color32::from_rgb(243, 246, 251),
+                );
+
+                ui.vertical(|ui| {
+                    ui.add_space(8.0);
+
+                    // ================= 顶部操作栏 =================
+                    ui.horizontal(|ui| {
+                        ui.add_space(12.0);
+
+                        let pick_btn = egui::Button::new(
+                            RichText::new(t.pick_btn)
+                                .size(13.0)
+                                .strong()
+                                .color(Color32::from_rgb(30, 30, 35)),
+                        )
+                        .corner_radius(CornerRadius::same(6))
+                        .fill(Color32::WHITE)
+                        .stroke(Stroke::new(1.0, Color32::from_rgb(215, 222, 232)));
+
+                        if ui.add(pick_btn).clicked() {
+                            self.mode = AppMode::Picking;
+                        }
+
+                        let palette_btn = egui::Button::new(RichText::new(t.palette_btn).size(13.0))
+                            .corner_radius(CornerRadius::same(6))
+                            .fill(if self.show_palette_window {
+                                Color32::from_rgb(220, 235, 252)
+                            } else {
+                                Color32::WHITE
+                            })
+                            .stroke(Stroke::new(1.0, Color32::from_rgb(215, 222, 232)));
+
+                        if ui.add(palette_btn).clicked() {
+                            self.show_palette_window = !self.show_palette_window;
+                            if self.show_palette_window {
+                                self.temp_palette_color = self.current_color;
+                            }
+                        }
+
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.add_space(12.0);
+                            if ui.button(RichText::new(t.lang_btn).size(12.0)).clicked() {
+                                self.lang = match self.lang {
+                                    Language::Zh => Language::En,
+                                    Language::En => Language::Zh,
+                                };
+                                let cur_t = get_text(self.lang);
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Title(cur_t.app_name.to_string()));
+                            }
+                        });
+                    });
+
+                    ui.add_space(8.0);
+
+                    // ================= 历史记录圆圈列表 =================
+                    ui.horizontal(|ui| {
+                        ui.add_space(12.0);
+                        let mut selected_history = None;
+                        for hist in &self.history {
+                            let (rect, response) = ui.allocate_exact_size(Vec2::new(24.0, 24.0), egui::Sense::click());
+                            let is_current = *hist == self.current_color;
+
+                            ui.painter().circle_filled(rect.center(), 10.0, hist.to_color32());
+                            ui.painter().circle_stroke(
+                                rect.center(),
+                                10.0,
+                                Stroke::new(1.0, Color32::from_black_alpha(20)),
+                            );
+
+                            if is_current {
+                                ui.painter().circle_stroke(
+                                    rect.center(),
+                                    13.0,
+                                    Stroke::new(2.5, Color32::from_rgb(0, 102, 204)),
+                                );
+                            }
+
+                            if response.clicked() {
+                                selected_history = Some(*hist);
+                            }
+                        }
+
+                        if let Some(color) = selected_history {
+                            self.set_color(color);
+                        }
+                    });
+
+                    ui.add_space(8.0);
+
+                    // ================= 核心展示区（左右分栏，宽裕防截断） =================
+                    ui.horizontal(|ui| {
+                        ui.add_space(12.0);
+
+                        // 左侧 5 段渐变条
+                        let bar_width = 24.0;
+                        let bar_height = 232.0;
+                        let (bar_rect, _) = ui.allocate_exact_size(Vec2::new(bar_width, bar_height), egui::Sense::hover());
+
+                        let factors = [1.3, 1.15, 1.0, 0.75, 0.45];
+                        let step_h = bar_height / factors.len() as f32;
+                        for (i, &f) in factors.iter().enumerate() {
+                            let seg_rect = Rect::from_min_size(
+                                Pos2::new(bar_rect.min.x, bar_rect.min.y + i as f32 * step_h),
+                                Vec2::new(bar_width, step_h),
+                            );
+                            let rounding = if i == 0 {
+                                CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 }
+                            } else if i == factors.len() - 1 {
+                                CornerRadius { nw: 0, ne: 0, sw: 6, se: 6 }
+                            } else {
+                                CornerRadius::ZERO
+                            };
+                            ui.painter().rect_filled(seg_rect, rounding, self.current_color.tint(f));
+                        }
+
+                        ui.add_space(10.0);
+
+                        // 右侧 5 张卡片（加宽至 335.0）
+                        ui.vertical(|ui| {
+                            // 1. HEX
+                            if self.render_editable_card(ui, "HEX", &mut self.hex_input.clone()) {
+                                if let Some(new_c) = ColorModel::from_hex(&self.hex_input) {
+                                    self.current_color = new_c;
+                                    self.sync_inputs_from_color();
+                                }
+                            }
+                            ui.add_space(4.0);
+
+                            // 2. RGB
+                            if self.render_editable_card(ui, "RGB", &mut self.rgb_input.clone()) {
+                                if let Some(new_c) = ColorModel::from_rgb_str(&self.rgb_input) {
+                                    self.current_color = new_c;
+                                    self.sync_inputs_from_color();
+                                }
+                            }
+                            ui.add_space(4.0);
+
+                            // 3. HSL
+                            if self.render_editable_card(ui, "HSL", &mut self.hsl_input.clone()) {
+                                if let Some(new_c) = ColorModel::from_hsl_str(&self.hsl_input) {
+                                    self.current_color = new_c;
+                                    self.sync_inputs_from_color();
+                                }
+                            }
+                            ui.add_space(4.0);
+
+                            // 4. HSV
+                            if self.render_editable_card(ui, "HSV", &mut self.hsv_input.clone()) {
+                                if let Some(new_c) = ColorModel::from_hsv_str(&self.hsv_input) {
+                                    self.current_color = new_c;
+                                    self.sync_inputs_from_color();
+                                }
+                            }
+                            ui.add_space(4.0);
+
+                            // 5. CMYK (绝不再截断)
+                            if self.render_editable_card(ui, "CMYK", &mut self.cmyk_input.clone()) {
+                                if let Some(new_c) = ColorModel::from_cmyk_str(&self.cmyk_input) {
+                                    self.current_color = new_c;
+                                    self.sync_inputs_from_color();
+                                }
+                            }
+                        });
+                    });
+
+                    // 底部 Toast 复制提示
+                    if let Some((ref msg, time)) = self.toast_msg {
+                        if time.elapsed().as_secs_f32() < 2.0 {
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                ui.add_space(14.0);
+                                ui.label(
+                                    RichText::new(format!("✓ {msg}"))
+                                        .color(Color32::from_rgb(16, 124, 65))
+                                        .strong()
+                                        .size(12.0),
+                                );
+                            });
+                        } else {
+                            self.toast_msg = None;
+                        }
+                    }
+                });
+
+                // ================= 专业原生调色板（完美双语翻译通道） =================
+                if self.show_palette_window && !self.main_minimized {
+                    let palette_viewport_id = ViewportId::from_hash_of("chroma_palette_window");
+
+                    let default_pos = if let Some(m_rect) = self.main_window_rect {
+                        Pos2::new(m_rect.max.x + 10.0, m_rect.min.y)
+                    } else {
+                        Pos2::new(450.0, 180.0)
+                    };
+
+                    let viewport_builder = egui::ViewportBuilder::default()
+                        .with_title(t.palette_window_title)
+                        .with_inner_size([490.0, 440.0])
+                        .with_position(default_pos)
+                        .with_resizable(false)
+                        .with_maximize_button(false)
+                        .with_minimize_button(false)
+                        .with_decorations(true)
+                        .with_always_on_top();
+
+                    let mut apply_color = false;
+                    let mut close_dialog = false;
+                    let mut temp_c = self.temp_palette_color;
+                    let mut input_mode = self.palette_input_mode;
+                    let cur_lang = self.lang;
+
+                    ctx.show_viewport_immediate(palette_viewport_id, viewport_builder, |p_ctx, _class| {
+                        if p_ctx.input(|i| i.viewport().close_requested()) {
+                            close_dialog = true;
+                        }
+
+                        p_ctx.set_visuals(egui::Visuals::light());
+                        egui::CentralPanel::default().show(p_ctx, |p_ui| {
+                            let p_t = get_text(cur_lang);
+                            p_ui.add_space(8.0);
+
+                            // 1. 上半部分：2D 调色盘 + 纵向明度条 + 严格对齐表单
+                            p_ui.horizontal(|p_ui| {
+                                p_ui.add_space(10.0);
+
+                                // --- (A) 二维全光谱板（190x160） ---
+                                let (board_rect, board_resp) = p_ui.allocate_exact_size(Vec2::new(190.0, 160.0), egui::Sense::click_and_drag());
+                                let painter = p_ui.painter().clone();
+
+                                let steps_x = 19;
+                                let steps_y = 16;
+                                let dx = board_rect.width() / steps_x as f32;
+                                let dy = board_rect.height() / steps_y as f32;
+
+                                for ix in 0..steps_x {
+                                    let hue = (ix as f32 / steps_x as f32) * 360.0;
+                                    for iy in 0..steps_y {
+                                        let sat = 100.0;
+                                        let lit = 100.0 - (iy as f32 / steps_y as f32) * 80.0;
+                                        let cell = Rect::from_min_size(
+                                            Pos2::new(board_rect.min.x + ix as f32 * dx, board_rect.min.y + iy as f32 * dy),
+                                            Vec2::new(dx + 0.5, dy + 0.5),
+                                        );
+                                        painter.rect_filled(cell, CornerRadius::ZERO, ColorModel::from_hsl(hue, sat, lit).to_color32());
+                                    }
+                                }
+                                painter.rect_stroke(board_rect, CornerRadius::same(4), Stroke::new(1.0, Color32::from_rgb(210, 215, 222)), StrokeKind::Outside);
+
+                                if board_resp.clicked() || board_resp.dragged() {
+                                    if let Some(pos) = board_resp.interact_pointer_pos() {
+                                        let norm_x = ((pos.x - board_rect.min.x) / board_rect.width()).clamp(0.0, 1.0);
+                                        let norm_y = ((pos.y - board_rect.min.y) / board_rect.height()).clamp(0.0, 1.0);
+                                        let h = norm_x * 360.0;
+                                        let l = 100.0 - norm_y * 80.0;
+                                        temp_c = ColorModel::from_hsl(h, 100.0, l);
+                                    }
+                                }
+
+                                p_ui.add_space(8.0);
+
+                                // --- (B) 纵向明度调节条（22x160） ---
+                                let (lum_rect, lum_resp) = p_ui.allocate_exact_size(Vec2::new(22.0, 160.0), egui::Sense::click_and_drag());
+                                let (h_cur, s_cur, _) = temp_c.to_hsl();
+
+                                for iy in 0..16 {
+                                    let factor = 1.0 - (iy as f32 / 16.0);
+                                    let seg = Rect::from_min_size(
+                                        Pos2::new(lum_rect.min.x, lum_rect.min.y + iy as f32 * 10.0),
+                                        Vec2::new(22.0, 10.5),
+                                    );
+                                    let col = ColorModel::from_hsl(h_cur, s_cur, factor * 100.0);
+                                    painter.rect_filled(seg, CornerRadius::ZERO, col.to_color32());
+                                }
+                                painter.rect_stroke(lum_rect, CornerRadius::same(4), Stroke::new(1.0, Color32::from_rgb(210, 215, 222)), StrokeKind::Outside);
+
+                                if lum_resp.clicked() || lum_resp.dragged() {
+                                    if let Some(pos) = lum_resp.interact_pointer_pos() {
+                                        let norm_y = ((pos.y - lum_rect.min.y) / lum_rect.height()).clamp(0.0, 1.0);
+                                        let l_new = (1.0 - norm_y) * 100.0;
+                                        temp_c = ColorModel::from_hsl(h_cur, s_cur, l_new);
+                                    }
+                                }
+
+                                p_ui.add_space(14.0);
+
+                                // --- (C) 右侧：完美双语翻译的对齐控件 ---
+                                p_ui.vertical(|p_ui| {
+                                    let (c_preview, _) = p_ui.allocate_exact_size(Vec2::new(180.0, 28.0), egui::Sense::hover());
+                                    p_ui.painter().rect_filled(c_preview, CornerRadius::same(4), temp_c.to_color32());
+                                    p_ui.painter().rect_stroke(c_preview, CornerRadius::same(4), Stroke::new(1.0, Color32::from_black_alpha(40)), StrokeKind::Outside);
+
+                                    p_ui.add_space(4.0);
+
+                                    egui::Grid::new("palette_controls_grid")
+                                        .min_col_width(55.0)
+                                        .spacing([8.0, 6.0])
+                                        .show(p_ui, |g_ui| {
+                                            // HEX
+                                            g_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                ui.label(RichText::new("HEX:").strong().size(12.0));
+                                            });
+                                            let mut hex_val = temp_c.to_hex();
+                                            if g_ui.add(egui::TextEdit::singleline(&mut hex_val).desired_width(110.0)).changed() {
+                                                if let Some(nc) = ColorModel::from_hex(&hex_val) {
+                                                    temp_c = nc;
+                                                }
+                                            }
+                                            g_ui.end_row();
+
+                                            // 模式切换
+                                            g_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                ui.label(RichText::new(p_t.mode_label).size(12.0).color(Color32::from_rgb(120, 125, 135)));
+                                            });
+                                            egui::ComboBox::from_id_salt("palette_mode_select")
+                                                .selected_text(match input_mode {
+                                                    PaletteInputMode::Rgb => "RGB",
+                                                    PaletteInputMode::Hsv => "HSV",
+                                                    PaletteInputMode::Hsl => "HSL",
+                                                    PaletteInputMode::Cmyk => "CMYK",
+                                                })
+                                                .width(110.0)
+                                                .show_ui(g_ui, |cb_ui| {
+                                                    cb_ui.selectable_value(&mut input_mode, PaletteInputMode::Rgb, "RGB");
+                                                    cb_ui.selectable_value(&mut input_mode, PaletteInputMode::Hsv, "HSV");
+                                                    cb_ui.selectable_value(&mut input_mode, PaletteInputMode::Hsl, "HSL");
+                                                    cb_ui.selectable_value(&mut input_mode, PaletteInputMode::Cmyk, "CMYK");
+                                                });
+                                            g_ui.end_row();
+
+                                            // 彻底汉化、专业命名的各色彩通道
+                                            match input_mode {
+                                                PaletteInputMode::Rgb => {
+                                                    let mut r = temp_c.r;
+                                                    let mut g = temp_c.g;
+                                                    let mut b = temp_c.b;
+
+                                                    g_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                        ui.label(RichText::new(p_t.red).size(12.0));
+                                                    });
+                                                    if g_ui.add(egui::DragValue::new(&mut r).range(0..=255).speed(1.0)).changed() {
+                                                        temp_c = ColorModel::new(r, g, b);
+                                                    }
+                                                    g_ui.end_row();
+
+                                                    g_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                        ui.label(RichText::new(p_t.green).size(12.0));
+                                                    });
+                                                    if g_ui.add(egui::DragValue::new(&mut g).range(0..=255).speed(1.0)).changed() {
+                                                        temp_c = ColorModel::new(r, g, b);
+                                                    }
+                                                    g_ui.end_row();
+
+                                                    g_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                        ui.label(RichText::new(p_t.blue).size(12.0));
+                                                    });
+                                                    if g_ui.add(egui::DragValue::new(&mut b).range(0..=255).speed(1.0)).changed() {
+                                                        temp_c = ColorModel::new(r, g, b);
+                                                    }
+                                                    g_ui.end_row();
+                                                }
+                                                PaletteInputMode::Hsv => {
+                                                    let (mut h, mut s, mut v) = temp_c.to_hsv();
+
+                                                    g_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                        ui.label(RichText::new(p_t.hue).size(12.0));
+                                                    });
+                                                    if g_ui.add(egui::DragValue::new(&mut h).range(0.0..=360.0).suffix("°")).changed() {
+                                                        temp_c = ColorModel::from_hsv(h, s, v);
+                                                    }
+                                                    g_ui.end_row();
+
+                                                    g_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                        ui.label(RichText::new(p_t.sat).size(12.0));
+                                                    });
+                                                    if g_ui.add(egui::DragValue::new(&mut s).range(0.0..=100.0).suffix("%")).changed() {
+                                                        temp_c = ColorModel::from_hsv(h, s, v);
+                                                    }
+                                                    g_ui.end_row();
+
+                                                    g_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                        ui.label(RichText::new(p_t.val).size(12.0));
+                                                    });
+                                                    if g_ui.add(egui::DragValue::new(&mut v).range(0.0..=100.0).suffix("%")).changed() {
+                                                        temp_c = ColorModel::from_hsv(h, s, v);
+                                                    }
+                                                    g_ui.end_row();
+                                                }
+                                                PaletteInputMode::Hsl => {
+                                                    let (mut h, mut s, mut l) = temp_c.to_hsl();
+
+                                                    g_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                        ui.label(RichText::new(p_t.hue).size(12.0));
+                                                    });
+                                                    if g_ui.add(egui::DragValue::new(&mut h).range(0.0..=360.0).suffix("°")).changed() {
+                                                        temp_c = ColorModel::from_hsl(h, s, l);
+                                                    }
+                                                    g_ui.end_row();
+
+                                                    g_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                        ui.label(RichText::new(p_t.sat).size(12.0));
+                                                    });
+                                                    if g_ui.add(egui::DragValue::new(&mut s).range(0.0..=100.0).suffix("%")).changed() {
+                                                        temp_c = ColorModel::from_hsl(h, s, l);
+                                                    }
+                                                    g_ui.end_row();
+
+                                                    g_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                        ui.label(RichText::new(p_t.lit).size(12.0));
+                                                    });
+                                                    if g_ui.add(egui::DragValue::new(&mut l).range(0.0..=100.0).suffix("%")).changed() {
+                                                        temp_c = ColorModel::from_hsl(h, s, l);
+                                                    }
+                                                    g_ui.end_row();
+                                                }
+                                                PaletteInputMode::Cmyk => {
+                                                    let (mut c, mut m, mut y, mut k) = temp_c.to_cmyk();
+
+                                                    g_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                        ui.label(RichText::new(p_t.cyan).size(12.0));
+                                                    });
+                                                    if g_ui.add(egui::DragValue::new(&mut c).range(0.0..=100.0).suffix("%")).changed() {
+                                                        temp_c = ColorModel::from_cmyk(c, m, y, k);
+                                                    }
+                                                    g_ui.end_row();
+
+                                                    g_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                        ui.label(RichText::new(p_t.magenta).size(12.0));
+                                                    });
+                                                    if g_ui.add(egui::DragValue::new(&mut m).range(0.0..=100.0).suffix("%")).changed() {
+                                                        temp_c = ColorModel::from_cmyk(c, m, y, k);
+                                                    }
+                                                    g_ui.end_row();
+
+                                                    g_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                        ui.label(RichText::new(p_t.yellow).size(12.0));
+                                                    });
+                                                    if g_ui.add(egui::DragValue::new(&mut y).range(0.0..=100.0).suffix("%")).changed() {
+                                                        temp_c = ColorModel::from_cmyk(c, m, y, k);
+                                                    }
+                                                    g_ui.end_row();
+
+                                                    g_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                        ui.label(RichText::new(p_t.black).size(12.0));
+                                                    });
+                                                    if g_ui.add(egui::DragValue::new(&mut k).range(0.0..=100.0).suffix("%")).changed() {
+                                                        temp_c = ColorModel::from_cmyk(c, m, y, k);
+                                                    }
+                                                    g_ui.end_row();
+                                                }
+                                            }
+                                        });
+                                });
+                            });
+
+                            p_ui.add_space(10.0);
+
+                            // 2. 基本颜色色谱
+                            p_ui.horizontal(|p_ui| {
+                                p_ui.add_space(10.0);
+                                p_ui.label(RichText::new(p_t.basic_colors).strong().size(12.5).color(Color32::from_rgb(60, 65, 75)));
+                            });
+
+                            p_ui.add_space(4.0);
+
+                            p_ui.horizontal(|p_ui| {
+                                p_ui.add_space(10.0);
+                                egui::Grid::new("fluent_swatches_grid").spacing([8.0, 7.0]).show(p_ui, |g_ui| {
+                                    for (idx, meta) in BASIC_SWATCHES_META.iter().enumerate() {
+                                        let col = ColorModel::new(meta.rgb.0, meta.rgb.1, meta.rgb.2);
+                                        let (s_rect, s_resp) = g_ui.allocate_exact_size(Vec2::new(18.0, 18.0), egui::Sense::click());
+                                        let center = s_rect.center();
+
+                                        g_ui.painter().circle_filled(center, 9.0, col.to_color32());
+                                        g_ui.painter().circle_stroke(center, 9.0, Stroke::new(1.0, Color32::from_black_alpha(25)));
+
+                                        let hover_name = match cur_lang {
+                                            Language::Zh => meta.name_zh,
+                                            Language::En => meta.name_en,
+                                        };
+                                        let s_resp = s_resp.on_hover_text(hover_name);
+
+                                        if s_resp.clicked() {
+                                            temp_c = col;
+                                        }
+
+                                        if (idx + 1) % 10 == 0 {
+                                            g_ui.end_row();
+                                        }
+                                    }
+                                });
+                            });
+
+                            p_ui.add_space(12.0);
+                            p_ui.separator();
+                            p_ui.add_space(6.0);
+
+                            // 3. 底部确定与取消
+                            p_ui.horizontal(|p_ui| {
+                                p_ui.add_space(10.0);
+
+                                let ok_btn = egui::Button::new(RichText::new(p_t.ok_btn).size(13.0).color(Color32::WHITE).strong())
+                                    .fill(Color32::from_rgb(0, 103, 192))
+                                    .corner_radius(CornerRadius::same(5))
+                                    .min_size(Vec2::new(220.0, 32.0));
+
+                                if p_ui.add(ok_btn).clicked() {
+                                    apply_color = true;
+                                    close_dialog = true;
+                                }
+
+                                p_ui.add_space(10.0);
+
+                                let cancel_btn = egui::Button::new(RichText::new(p_t.cancel_btn).size(13.0).color(Color32::from_rgb(30, 30, 35)))
+                                    .fill(Color32::from_rgb(243, 243, 243))
+                                    .stroke(Stroke::new(1.0, Color32::from_rgb(215, 215, 215)))
+                                    .corner_radius(CornerRadius::same(5))
+                                    .min_size(Vec2::new(220.0, 32.0));
+
+                                if p_ui.add(cancel_btn).clicked() {
+                                    close_dialog = true;
+                                }
+                            });
+                        });
+                    });
+
+                    self.palette_input_mode = input_mode;
+                    self.temp_palette_color = temp_c;
+
+                    if apply_color {
+                        self.set_color(temp_c);
+                    }
+
+                    if close_dialog {
+                        self.show_palette_window = false;
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl ChromaApp {
+    fn render_editable_card(&mut self, ui: &mut egui::Ui, title: &str, bound_text: &mut String) -> bool {
+        // 卡片宽度加宽至 335.0
+        let card_width = 335.0;
+        let card_height = 42.0;
+        let mut changed = false;
+
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(card_width, card_height), egui::Sense::hover());
+
+        ui.painter().rect_filled(rect, CornerRadius::same(6), Color32::WHITE);
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(6),
+            Stroke::new(1.0, Color32::from_rgb(225, 230, 238)),
+            StrokeKind::Outside,
+        );
+
+        let mut child_ui = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+        child_ui.horizontal_centered(|ui| {
+            ui.add_space(10.0);
+            ui.label(
+                RichText::new(title)
+                    .color(Color32::from_rgb(110, 115, 125))
+                    .size(11.5)
+                    .strong(),
+            );
+
+            ui.add_space(8.0);
+
+            // 输入框加宽至 205.0，CMYK 完整展现毫无压力
+            let res = ui.add(
+                egui::TextEdit::singleline(bound_text)
+                    .font(egui::FontId::monospace(13.0))
+                    .frame(egui::Frame::NONE)
+                    .desired_width(205.0),
+            );
+            if res.changed() {
+                match title {
+                    "HEX" => self.hex_input = bound_text.clone(),
+                    "RGB" => self.rgb_input = bound_text.clone(),
+                    "HSL" => self.hsl_input = bound_text.clone(),
+                    "HSV" => self.hsv_input = bound_text.clone(),
+                    "CMYK" => self.cmyk_input = bound_text.clone(),
+                    _ => {}
+                }
+                changed = true;
+            }
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space(8.0);
+                let (btn_rect, btn_resp) = ui.allocate_exact_size(Vec2::new(24.0, 24.0), egui::Sense::click());
+
+                let painter = ui.painter();
+                let icon_color = if btn_resp.hovered() {
+                    Color32::from_rgb(0, 102, 204)
+                } else {
+                    Color32::from_rgb(140, 145, 155)
+                };
+
+                let back_doc = Rect::from_min_size(btn_rect.min + Vec2::new(6.0, 4.0), Vec2::new(10.0, 12.0));
+                painter.rect_stroke(back_doc, CornerRadius::same(2), Stroke::new(1.2, icon_color), StrokeKind::Outside);
+
+                let front_doc = Rect::from_min_size(btn_rect.min + Vec2::new(3.0, 7.0), Vec2::new(10.0, 12.0));
+                painter.rect_filled(front_doc, CornerRadius::same(2), Color32::WHITE);
+                painter.rect_stroke(front_doc, CornerRadius::same(2), Stroke::new(1.2, icon_color), StrokeKind::Outside);
+
+                if btn_resp.clicked() {
+                    let mut clip = Clipboard::new().unwrap();
+                    clip.set_text(bound_text.to_string()).unwrap();
+                    let t = get_text(self.lang);
+                    self.toast_msg = Some((format!("{} ({})", t.copied, bound_text), std::time::Instant::now()));
+                }
+            });
+        });
+
+        changed
+    }
+}
