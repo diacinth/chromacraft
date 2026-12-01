@@ -1,0 +1,21 @@
+[package]
+name = "rust_color_picker"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+# GUI 框架
+eframe = "0.37"
+egui = "0.37"
+
+# 剪贴板支持
+arboard = "3.3"
+
+# Windows API：获取屏幕像素和鼠标全局坐标
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Input_KeyboardAndMouse",
+] }
