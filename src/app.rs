@@ -3,7 +3,7 @@ use crate::i18n::{get_text, Language};
 use crate::screen::ScreenTracker;
 use arboard::Clipboard;
 use eframe::egui::{
-    self, Color32, CornerRadius, Pos2, Rect, RichText, Stroke, StrokeKind, Vec2, ViewportId,
+    self, Color32, CornerRadius, Pos2, Rect, RichText, Stroke, StrokeKind, Vec2, ViewportCommand, ViewportId,
 };
 use std::collections::VecDeque;
 
@@ -114,17 +114,14 @@ impl eframe::App for ChromaApp {
             AppMode::Picking => {
                 ctx.request_repaint();
 
-                // ESC 键取消
+                // 取消取色
                 if ScreenTracker::is_escape_pressed() {
                     if self.initial_launch {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        ctx.send_viewport_cmd(ViewportCommand::Close);
                         return;
                     } else {
                         self.mode = AppMode::Detail;
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(true));
-                        // 主窗口加宽至 430，从容容纳 CMYK 全字符
-                        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(430.0, 395.0)));
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Resizable(false));
+                        ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(430.0, 420.0)));
                         return;
                     }
                 }
@@ -132,9 +129,8 @@ impl eframe::App for ChromaApp {
                 let (mouse_x, mouse_y, color) = ScreenTracker::get_cursor_pixel();
                 self.current_color = color;
 
-                ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(false));
-                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(130.0, 40.0)));
-                ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(
+                ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(130.0, 40.0)));
+                ctx.send_viewport_cmd(ViewportCommand::OuterPosition(egui::pos2(
                     mouse_x as f32 + 18.0,
                     mouse_y as f32 + 18.0,
                 )));
@@ -174,10 +170,7 @@ impl eframe::App for ChromaApp {
                     self.set_color(color);
                     self.initial_launch = false;
                     self.mode = AppMode::Detail;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(true));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(430.0, 395.0)));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Resizable(false));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Title(t.app_name.to_string()));
+                    ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(430.0, 420.0)));
                 }
             }
 
@@ -185,16 +178,87 @@ impl eframe::App for ChromaApp {
                 self.main_window_rect = ctx.input(|i| i.viewport().outer_rect);
 
                 let painter = ui.painter().clone();
-                painter.rect_filled(
-                    ui.available_rect_before_wrap(),
-                    CornerRadius::ZERO,
-                    Color32::from_rgb(243, 246, 251),
+                let full_rect = ui.available_rect_before_wrap();
+
+                // 现代 Fluent 圆角卡片背景与外框
+                painter.rect_filled(full_rect, CornerRadius::same(8), Color32::from_rgb(243, 246, 251));
+                painter.rect_stroke(
+                    full_rect,
+                    CornerRadius::same(8),
+                    Stroke::new(1.0, Color32::from_rgb(215, 222, 232)),
+                    StrokeKind::Outside,
                 );
 
                 ui.vertical(|ui| {
-                    ui.add_space(8.0);
+                    // ================= 自定义现代标题栏（仅最小化与关闭，支持无缝拖动窗口） =================
+                    let (title_rect, title_resp) = ui.allocate_exact_size(Vec2::new(full_rect.width(), 32.0), egui::Sense::click_and_drag());
+                    
+                    if title_resp.drag_started() {
+                        ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                    }
 
-                    // ================= 顶部操作栏 =================
+                    let mut title_ui = ui.new_child(egui::UiBuilder::new().max_rect(title_rect));
+                    title_ui.horizontal_centered(|ui| {
+                        ui.add_space(10.0);
+                        // 彩色 Logo 图标
+                        let (icon_rect, _) = ui.allocate_exact_size(Vec2::new(14.0, 14.0), egui::Sense::hover());
+                        ui.painter().circle_filled(icon_rect.center(), 7.0, self.current_color.to_color32());
+                        ui.painter().circle_stroke(icon_rect.center(), 7.0, Stroke::new(1.0, Color32::from_black_alpha(25)));
+
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(t.app_name).strong().size(12.5).color(Color32::from_rgb(45, 50, 60)));
+
+                        // 右侧只放【最小化】和【关闭】按钮
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            // 关闭按钮 ✕
+                            let (close_rect, close_resp) = ui.allocate_exact_size(Vec2::new(38.0, 28.0), egui::Sense::click());
+                            let close_bg = if close_resp.is_pointer_button_down_on() {
+                                Color32::from_rgb(232, 17, 35)
+                            } else if close_resp.hovered() {
+                                Color32::from_rgb(232, 17, 35)
+                            } else {
+                                Color32::TRANSPARENT
+                            };
+                            let close_fg = if close_resp.hovered() {
+                                Color32::WHITE
+                            } else {
+                                Color32::from_rgb(90, 95, 105)
+                            };
+                            ui.painter().rect_filled(close_rect, CornerRadius { nw: 0, ne: 8, sw: 0, se: 0 }, close_bg);
+                            
+                            // 绘制 ✕
+                            let c_center = close_rect.center();
+                            let s = 4.5;
+                            ui.painter().line_segment([Pos2::new(c_center.x - s, c_center.y - s), Pos2::new(c_center.x + s, c_center.y + s)], Stroke::new(1.2, close_fg));
+                            ui.painter().line_segment([Pos2::new(c_center.x - s, c_center.y + s), Pos2::new(c_center.x + s, c_center.y - s)], Stroke::new(1.2, close_fg));
+
+                            if close_resp.clicked() {
+                                ctx.send_viewport_cmd(ViewportCommand::Close);
+                            }
+
+                            // 最小化按钮 ─
+                            let (min_rect, min_resp) = ui.allocate_exact_size(Vec2::new(38.0, 28.0), egui::Sense::click());
+                            let min_bg = if min_resp.hovered() {
+                                Color32::from_rgb(225, 230, 238)
+                            } else {
+                                Color32::TRANSPARENT
+                            };
+                            let min_fg = Color32::from_rgb(90, 95, 105);
+                            ui.painter().rect_filled(min_rect, CornerRadius::ZERO, min_bg);
+
+                            // 绘制 ─
+                            let m_center = min_rect.center();
+                            ui.painter().line_segment([Pos2::new(m_center.x - 5.0, m_center.y), Pos2::new(m_center.x + 5.0, m_center.y)], Stroke::new(1.2, min_fg));
+
+                            if min_resp.clicked() {
+                                ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                            }
+                        });
+                    });
+
+                    ui.add_space(4.0);
+
+                    // ================= 操作按钮栏 =================
                     ui.horizontal(|ui| {
                         ui.add_space(12.0);
 
@@ -229,14 +293,12 @@ impl eframe::App for ChromaApp {
                         }
 
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.add_space(12.0);
+                            ui.add_space(14.0);
                             if ui.button(RichText::new(t.lang_btn).size(12.0)).clicked() {
                                 self.lang = match self.lang {
                                     Language::Zh => Language::En,
                                     Language::En => Language::Zh,
                                 };
-                                let cur_t = get_text(self.lang);
-                                ctx.send_viewport_cmd(egui::ViewportCommand::Title(cur_t.app_name.to_string()));
                             }
                         });
                     });
@@ -282,7 +344,6 @@ impl eframe::App for ChromaApp {
                     ui.horizontal(|ui| {
                         ui.add_space(12.0);
 
-                        // 左侧 5 段渐变条
                         let bar_width = 24.0;
                         let bar_height = 232.0;
                         let (bar_rect, _) = ui.allocate_exact_size(Vec2::new(bar_width, bar_height), egui::Sense::hover());
@@ -306,13 +367,11 @@ impl eframe::App for ChromaApp {
 
                         ui.add_space(10.0);
 
-                        // 右侧 5 张卡片（加宽至 335.0）
                         ui.vertical(|ui| {
                             // 1. HEX
                             if self.render_editable_card(ui, "HEX", &mut self.hex_input.clone()) {
                                 if let Some(new_c) = ColorModel::from_hex(&self.hex_input) {
-                                    self.current_color = new_c;
-                                    self.sync_inputs_from_color();
+                                    self.set_color(new_c);
                                 }
                             }
                             ui.add_space(4.0);
@@ -320,8 +379,7 @@ impl eframe::App for ChromaApp {
                             // 2. RGB
                             if self.render_editable_card(ui, "RGB", &mut self.rgb_input.clone()) {
                                 if let Some(new_c) = ColorModel::from_rgb_str(&self.rgb_input) {
-                                    self.current_color = new_c;
-                                    self.sync_inputs_from_color();
+                                    self.set_color(new_c);
                                 }
                             }
                             ui.add_space(4.0);
@@ -329,8 +387,7 @@ impl eframe::App for ChromaApp {
                             // 3. HSL
                             if self.render_editable_card(ui, "HSL", &mut self.hsl_input.clone()) {
                                 if let Some(new_c) = ColorModel::from_hsl_str(&self.hsl_input) {
-                                    self.current_color = new_c;
-                                    self.sync_inputs_from_color();
+                                    self.set_color(new_c);
                                 }
                             }
                             ui.add_space(4.0);
@@ -338,23 +395,21 @@ impl eframe::App for ChromaApp {
                             // 4. HSV
                             if self.render_editable_card(ui, "HSV", &mut self.hsv_input.clone()) {
                                 if let Some(new_c) = ColorModel::from_hsv_str(&self.hsv_input) {
-                                    self.current_color = new_c;
-                                    self.sync_inputs_from_color();
+                                    self.set_color(new_c);
                                 }
                             }
                             ui.add_space(4.0);
 
-                            // 5. CMYK (绝不再截断)
+                            // 5. CMYK
                             if self.render_editable_card(ui, "CMYK", &mut self.cmyk_input.clone()) {
                                 if let Some(new_c) = ColorModel::from_cmyk_str(&self.cmyk_input) {
-                                    self.current_color = new_c;
-                                    self.sync_inputs_from_color();
+                                    self.set_color(new_c);
                                 }
                             }
                         });
                     });
 
-                    // 底部 Toast 复制提示
+                    // Toast
                     if let Some((ref msg, time)) = self.toast_msg {
                         if time.elapsed().as_secs_f32() < 2.0 {
                             ui.add_space(6.0);
@@ -373,7 +428,7 @@ impl eframe::App for ChromaApp {
                     }
                 });
 
-                // ================= 专业原生调色板（完美双语翻译通道） =================
+                // ================= 调色板视口（主窗口最小化时联动同步隐藏） =================
                 if self.show_palette_window && !self.main_minimized {
                     let palette_viewport_id = ViewportId::from_hash_of("chroma_palette_window");
 
@@ -409,11 +464,9 @@ impl eframe::App for ChromaApp {
                             let p_t = get_text(cur_lang);
                             p_ui.add_space(8.0);
 
-                            // 1. 上半部分：2D 调色盘 + 纵向明度条 + 严格对齐表单
                             p_ui.horizontal(|p_ui| {
                                 p_ui.add_space(10.0);
 
-                                // --- (A) 二维全光谱板（190x160） ---
                                 let (board_rect, board_resp) = p_ui.allocate_exact_size(Vec2::new(190.0, 160.0), egui::Sense::click_and_drag());
                                 let painter = p_ui.painter().clone();
 
@@ -448,7 +501,6 @@ impl eframe::App for ChromaApp {
 
                                 p_ui.add_space(8.0);
 
-                                // --- (B) 纵向明度调节条（22x160） ---
                                 let (lum_rect, lum_resp) = p_ui.allocate_exact_size(Vec2::new(22.0, 160.0), egui::Sense::click_and_drag());
                                 let (h_cur, s_cur, _) = temp_c.to_hsl();
 
@@ -473,7 +525,6 @@ impl eframe::App for ChromaApp {
 
                                 p_ui.add_space(14.0);
 
-                                // --- (C) 右侧：完美双语翻译的对齐控件 ---
                                 p_ui.vertical(|p_ui| {
                                     let (c_preview, _) = p_ui.allocate_exact_size(Vec2::new(180.0, 28.0), egui::Sense::hover());
                                     p_ui.painter().rect_filled(c_preview, CornerRadius::same(4), temp_c.to_color32());
@@ -485,7 +536,6 @@ impl eframe::App for ChromaApp {
                                         .min_col_width(55.0)
                                         .spacing([8.0, 6.0])
                                         .show(p_ui, |g_ui| {
-                                            // HEX
                                             g_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                                 ui.label(RichText::new("HEX:").strong().size(12.0));
                                             });
@@ -497,7 +547,6 @@ impl eframe::App for ChromaApp {
                                             }
                                             g_ui.end_row();
 
-                                            // 模式切换
                                             g_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                                 ui.label(RichText::new(p_t.mode_label).size(12.0).color(Color32::from_rgb(120, 125, 135)));
                                             });
@@ -517,7 +566,6 @@ impl eframe::App for ChromaApp {
                                                 });
                                             g_ui.end_row();
 
-                                            // 彻底汉化、专业命名的各色彩通道
                                             match input_mode {
                                                 PaletteInputMode::Rgb => {
                                                     let mut r = temp_c.r;
@@ -644,7 +692,6 @@ impl eframe::App for ChromaApp {
 
                             p_ui.add_space(10.0);
 
-                            // 2. 基本颜色色谱
                             p_ui.horizontal(|p_ui| {
                                 p_ui.add_space(10.0);
                                 p_ui.label(RichText::new(p_t.basic_colors).strong().size(12.5).color(Color32::from_rgb(60, 65, 75)));
@@ -684,7 +731,6 @@ impl eframe::App for ChromaApp {
                             p_ui.separator();
                             p_ui.add_space(6.0);
 
-                            // 3. 底部确定与取消
                             p_ui.horizontal(|p_ui| {
                                 p_ui.add_space(10.0);
 
@@ -731,7 +777,6 @@ impl eframe::App for ChromaApp {
 
 impl ChromaApp {
     fn render_editable_card(&mut self, ui: &mut egui::Ui, title: &str, bound_text: &mut String) -> bool {
-        // 卡片宽度加宽至 335.0
         let card_width = 335.0;
         let card_height = 42.0;
         let mut changed = false;
@@ -758,7 +803,6 @@ impl ChromaApp {
 
             ui.add_space(8.0);
 
-            // 输入框加宽至 205.0，CMYK 完整展现毫无压力
             let res = ui.add(
                 egui::TextEdit::singleline(bound_text)
                     .font(egui::FontId::monospace(13.0))
