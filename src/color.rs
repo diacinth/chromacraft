@@ -17,7 +17,7 @@ impl ColorModel {
     }
 
     pub fn to_hex(&self) -> String {
-        format!("{:02x}{:02x}{:02x}", self.r, self.g, self.b)
+        format!("#{:02X}{:02X}{:02X}", self.r, self.g, self.b)
     }
 
     pub fn from_hex(hex: &str) -> Option<Self> {
@@ -60,7 +60,7 @@ impl ColorModel {
 
         let l = (max + min) / 2.0;
 
-        if delta == 0.0 {
+        if delta.abs() < 1e-5 {
             return (0.0, 0.0, l * 100.0);
         }
 
@@ -70,16 +70,16 @@ impl ColorModel {
             delta / (max + min)
         };
 
-        let mut h = if max == r {
+        let mut h = if (max - r).abs() < 1e-5 {
             ((g - b) / delta) + (if g < b { 6.0 } else { 0.0 })
-        } else if max == g {
+        } else if (max - g).abs() < 1e-5 {
             ((b - r) / delta) + 2.0
         } else {
             ((r - g) / delta) + 4.0
         };
         h *= 60.0;
 
-        (h.round(), (s * 100.0).round(), (l * 100.0).round())
+        (h, s * 100.0, l * 100.0)
     }
 
     pub fn from_hsl(h: f32, s: f32, l: f32) -> Self {
@@ -106,9 +106,9 @@ impl ColorModel {
         };
 
         Self::new(
-            ((r1 + m) * 255.0).round() as u8,
-            ((g1 + m) * 255.0).round() as u8,
-            ((b1 + m) * 255.0).round() as u8,
+            ((r1 + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+            ((g1 + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+            ((b1 + m) * 255.0).round().clamp(0.0, 255.0) as u8,
         )
     }
 
@@ -124,7 +124,7 @@ impl ColorModel {
         if parts.len() != 3 {
             return None;
         }
-        let h = parts[0].parse().ok()?;
+        let h = parts[0].trim_end_matches('°').parse().ok()?;
         let s = parts[1].trim_end_matches('%').parse().ok()?;
         let l = parts[2].trim_end_matches('%').parse().ok()?;
         Some(Self::from_hsl(h, s, l))
@@ -143,18 +143,18 @@ impl ColorModel {
         let v = max;
         let s = if max == 0.0 { 0.0 } else { delta / max };
 
-        let h = if delta == 0.0 {
+        let h = if delta.abs() < 1e-5 {
             0.0
-        } else if max == r {
+        } else if (max - r).abs() < 1e-5 {
             60.0 * (((g - b) / delta) % 6.0)
-        } else if max == g {
+        } else if (max - g).abs() < 1e-5 {
             60.0 * (((b - r) / delta) + 2.0)
         } else {
             60.0 * (((r - g) / delta) + 4.0)
         };
 
         let h_norm = if h < 0.0 { h + 360.0 } else { h };
-        (h_norm.round(), (s * 100.0).round(), (v * 100.0).round())
+        (h_norm, (s * 100.0), (v * 100.0))
     }
 
     pub fn from_hsv(h: f32, s: f32, v: f32) -> Self {
@@ -181,9 +181,9 @@ impl ColorModel {
         };
 
         Self::new(
-            ((r1 + m) * 255.0).round() as u8,
-            ((g1 + m) * 255.0).round() as u8,
-            ((b1 + m) * 255.0).round() as u8,
+            ((r1 + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+            ((g1 + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+            ((b1 + m) * 255.0).round().clamp(0.0, 255.0) as u8,
         )
     }
 
@@ -199,7 +199,7 @@ impl ColorModel {
         if parts.len() != 3 {
             return None;
         }
-        let h = parts[0].parse().ok()?;
+        let h = parts[0].trim_end_matches('°').parse().ok()?;
         let s = parts[1].trim_end_matches('%').parse().ok()?;
         let v = parts[2].trim_end_matches('%').parse().ok()?;
         Some(Self::from_hsv(h, s, v))
@@ -220,12 +220,7 @@ impl ColorModel {
         let m = (1.0 - g - k) / (1.0 - k);
         let y = (1.0 - b - k) / (1.0 - k);
 
-        (
-            (c * 100.0).round(),
-            (m * 100.0).round(),
-            (y * 100.0).round(),
-            (k * 100.0).round(),
-        )
+        (c * 100.0, m * 100.0, y * 100.0, k * 100.0)
     }
 
     pub fn from_cmyk(c: f32, m: f32, y: f32, k: f32) -> Self {
@@ -238,7 +233,11 @@ impl ColorModel {
         let g = 255.0 * (1.0 - m) * (1.0 - k);
         let b = 255.0 * (1.0 - y) * (1.0 - k);
 
-        Self::new(r.round() as u8, g.round() as u8, b.round() as u8)
+        Self::new(
+            r.round().clamp(0.0, 255.0) as u8,
+            g.round().clamp(0.0, 255.0) as u8,
+            b.round().clamp(0.0, 255.0) as u8,
+        )
     }
 
     pub fn to_cmyk_str(&self) -> String {
@@ -261,9 +260,9 @@ impl ColorModel {
     }
 
     pub fn tint(&self, factor: f32) -> Color32 {
-        let r = ((self.r as f32 * factor).min(255.0)) as u8;
-        let g = ((self.g as f32 * factor).min(255.0)) as u8;
-        let b = ((self.b as f32 * factor).min(255.0)) as u8;
+        let r = ((self.r as f32 * factor).clamp(0.0, 255.0)).round() as u8;
+        let g = ((self.g as f32 * factor).clamp(0.0, 255.0)).round() as u8;
+        let b = ((self.b as f32 * factor).clamp(0.0, 255.0)).round() as u8;
         Color32::from_rgb(r, g, b)
     }
 }
@@ -319,3 +318,90 @@ pub const BASIC_SWATCHES_META: &[SwatchMeta] = &[
     SwatchMeta { rgb: (0, 0, 0),       name_zh: "纯黑",     name_en: "Black" },
     SwatchMeta { rgb: (128, 128, 128), name_zh: "中灰",     name_en: "Medium Gray" },
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // 1. 基准八原色与极值验证 (RGB, CMYK, HSL, HSV, HEX)
+    #[test]
+    fn test_primary_and_boundary_colors() {
+        let test_cases = [
+            // (ColorModel, hex, (h, s, l), (h, s, v), (c, m, y, k))
+            (ColorModel::new(255, 0, 0), "#FF0000", (0.0, 100.0, 50.0), (0.0, 100.0, 100.0), (0.0, 100.0, 100.0, 0.0)),
+            (ColorModel::new(0, 255, 0), "#00FF00", (120.0, 100.0, 50.0), (120.0, 100.0, 100.0), (100.0, 0.0, 100.0, 0.0)),
+            (ColorModel::new(0, 0, 255), "#0000FF", (240.0, 100.0, 50.0), (240.0, 100.0, 100.0), (100.0, 100.0, 0.0, 0.0)),
+            (ColorModel::new(255, 255, 255), "#FFFFFF", (0.0, 0.0, 100.0), (0.0, 0.0, 100.0), (0.0, 0.0, 0.0, 0.0)),
+            (ColorModel::new(0, 0, 0), "#000000", (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0, 100.0)),
+            (ColorModel::new(128, 128, 128), "#808080", (0.0, 0.0, 50.2), (0.0, 0.0, 50.2), (0.0, 0.0, 0.0, 49.8)),
+        ];
+
+        for (color, hex, (hl, sl, ll), (hv, sv, vv), (c, m, y, k)) in test_cases {
+            assert_eq!(color.to_hex(), hex);
+
+            let (h1, s1, l1) = color.to_hsl();
+            assert!((h1 - hl).abs() < 1.0 && (s1 - sl).abs() < 1.0 && (l1 - ll).abs() < 1.0);
+
+            let (h2, s2, v2) = color.to_hsv();
+            assert!((h2 - hv).abs() < 1.0 && (s2 - sv).abs() < 1.0 && (v2 - vv).abs() < 1.0);
+
+            let (c_out, m_out, y_out, k_out) = color.to_cmyk();
+            assert!((c_out - c).abs() < 1.0 && (m_out - m).abs() < 1.0 && (y_out - y).abs() < 1.0 && (k_out - k).abs() < 1.0);
+        }
+    }
+
+    // 2. HSV 空间往返无损一致性 (遍历色域采样)
+    #[test]
+    fn test_hsv_roundtrip() {
+        for r in (0..=255).step_by(15) {
+            for g in (0..=255).step_by(15) {
+                for b in (0..=255).step_by(15) {
+                    let origin = ColorModel::new(r, g, b);
+                    let (h, s, v) = origin.to_hsv();
+                    let recon = ColorModel::from_hsv(h, s, v);
+
+                    assert!((origin.r as i16 - recon.r as i16).abs() <= 1);
+                    assert!((origin.g as i16 - recon.g as i16).abs() <= 1);
+                    assert!((origin.b as i16 - recon.b as i16).abs() <= 1);
+                }
+            }
+        }
+    }
+
+    // 3. CMYK 空间往返无损一致性
+    #[test]
+    fn test_cmyk_roundtrip() {
+        for r in (0..=255).step_by(15) {
+            for g in (0..=255).step_by(15) {
+                for b in (0..=255).step_by(15) {
+                    let origin = ColorModel::new(r, g, b);
+                    let (c, m, y, k) = origin.to_cmyk();
+                    let recon = ColorModel::from_cmyk(c, m, y, k);
+
+                    assert!((origin.r as i16 - recon.r as i16).abs() <= 1);
+                    assert!((origin.g as i16 - recon.g as i16).abs() <= 1);
+                    assert!((origin.b as i16 - recon.b as i16).abs() <= 1);
+                }
+            }
+        }
+    }
+
+    // 4. 输入容错与边界测试（确保异常输入绝不 Panic）
+    #[test]
+    fn test_parser_robustness() {
+        // 合法变体
+        assert_eq!(ColorModel::from_hex("ff0000"), Some(ColorModel::new(255, 0, 0)));
+        assert_eq!(ColorModel::from_hex("#00ff00"), Some(ColorModel::new(0, 255, 0)));
+        assert_eq!(ColorModel::from_rgb_str("rgb( 10, 20 , 30 )"), Some(ColorModel::new(10, 20, 30)));
+        assert_eq!(ColorModel::from_hsl_str("hsl(120, 100%, 50%)"), Some(ColorModel::new(0, 255, 0)));
+        assert_eq!(ColorModel::from_cmyk_str("cmyk(0%, 100%, 100%, 0%)"), Some(ColorModel::new(255, 0, 0)));
+
+        // 异常输入（应优雅返回 None，严禁 panic）
+        assert_eq!(ColorModel::from_hex("invalid"), None);
+        assert_eq!(ColorModel::from_hex("#12345"), None);
+        assert_eq!(ColorModel::from_rgb_str("rgb(300, 0, 0)"), None); // 超过 255
+        assert_eq!(ColorModel::from_rgb_str("not_a_color"), None);
+        assert_eq!(ColorModel::from_hsl_str("hsl(abc, def, ghi)"), None);
+        assert_eq!(ColorModel::from_cmyk_str("cmyk(0, 0)"), None);
+    }
+}
