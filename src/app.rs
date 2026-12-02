@@ -42,7 +42,10 @@ pub struct ChromaApp {
     pub main_window_rect: Option<Rect>,
     pub main_minimized: bool,
 
-    // CMYK 独立状态缓存
+    // 各模式独立交互缓存（彻底解决奇异点状态丢失与滑块卡死问题）
+    pub rgb_cache: (u8, u8, u8),
+    pub hsv_cache: (f32, f32, f32),
+    pub hsl_cache: (f32, f32, f32),
     pub cmyk_cache: (f32, f32, f32, f32),
 
     pub toast_msg: Option<(String, std::time::Instant)>,
@@ -57,6 +60,9 @@ impl Default for ChromaApp {
         history.push_back(ColorModel::new(39, 174, 96));
         history.push_back(ColorModel::new(242, 201, 76));
         history.push_back(ColorModel::new(155, 81, 224));
+
+        let (h_hsv, s_hsv, v_hsv) = initial.to_hsv();
+        let (h_hsl, s_hsl, l_hsl) = initial.to_hsl();
 
         let mut app = Self {
             mode: AppMode::Picking, // 启动即进入吸管状态，跟随鼠标
@@ -74,6 +80,9 @@ impl Default for ChromaApp {
             show_palette_window: false,
             main_window_rect: None,
             main_minimized: false,
+            rgb_cache: (initial.r, initial.g, initial.b),
+            hsv_cache: (h_hsv.round(), s_hsv.round(), v_hsv.round()),
+            hsl_cache: (h_hsl.round(), s_hsl.round(), l_hsl.round()),
             cmyk_cache: initial.to_cmyk(),
             toast_msg: None,
         };
@@ -89,6 +98,12 @@ impl ChromaApp {
         self.hsl_input = self.current_color.to_hsl_str();
         self.hsv_input = self.current_color.to_hsv_str();
         self.cmyk_input = self.current_color.to_cmyk_str();
+
+        self.rgb_cache = (self.current_color.r, self.current_color.g, self.current_color.b);
+        let (hh, sh, vh) = self.current_color.to_hsv();
+        self.hsv_cache = (hh.round(), sh.round(), vh.round());
+        let (hl, sl, ll) = self.current_color.to_hsl();
+        self.hsl_cache = (hl.round(), sl.round(), ll.round());
         self.cmyk_cache = self.current_color.to_cmyk();
     }
 
@@ -102,6 +117,29 @@ impl ChromaApp {
             }
             self.history.push_front(color);
         }
+    }
+
+    /// 调色板从外部色彩（如 HEX、画板点击、色块点击）更新时，全面同步各通道缓存
+    pub fn sync_palette_caches_from(&mut self, color: ColorModel) {
+        self.temp_palette_color = color;
+        self.rgb_cache = (color.r, color.g, color.b);
+
+        // 如果是灰度/极端值，保留先前的色相，避免被 0 度冲刷
+        let (new_h_hsv, new_s_hsv, new_v_hsv) = color.to_hsv();
+        if new_s_hsv > 0.001 && new_v_hsv > 0.001 {
+            self.hsv_cache.0 = new_h_hsv.round();
+        }
+        self.hsv_cache.1 = new_s_hsv.round();
+        self.hsv_cache.2 = new_v_hsv.round();
+
+        let (new_h_hsl, new_s_hsl, new_l_hsl) = color.to_hsl();
+        if new_s_hsl > 0.001 && new_l_hsl > 0.001 && new_l_hsl < 99.999 {
+            self.hsl_cache.0 = new_h_hsl.round();
+        }
+        self.hsl_cache.1 = new_s_hsl.round();
+        self.hsl_cache.2 = new_l_hsl.round();
+
+        self.cmyk_cache = color.to_cmyk();
     }
 }
 
@@ -129,7 +167,7 @@ impl eframe::App for ChromaApp {
                     return;
                 }
 
-                // 全平台原汁原味：物理微型窗口跟随鼠标
+                // 全平台统一：物理微型窗口跟随鼠标
                 let (mouse_x, mouse_y, color) = ScreenTracker::get_cursor_pixel();
                 self.current_color = color;
 
@@ -261,7 +299,7 @@ impl eframe::App for ChromaApp {
 
                     ui.add_space(4.0);
 
-                    // ================= 操作按钮栏（保留完整的原生 Emoji） =================
+                    // ================= 操作按钮栏 =================
                     ui.horizontal(|ui| {
                         ui.add_space(12.0);
 
@@ -290,10 +328,9 @@ impl eframe::App for ChromaApp {
                             .stroke(Stroke::new(1.0, Color32::from_rgb(215, 222, 232)));
 
                         if ui.add(palette_btn).clicked() {
-                            self.show_palette_window = self.show_palette_window == false;
+                            self.show_palette_window = !self.show_palette_window;
                             if self.show_palette_window {
-                                self.temp_palette_color = self.current_color;
-                                self.cmyk_cache = self.current_color.to_cmyk();
+                                self.sync_palette_caches_from(self.current_color);
                             }
                         }
 
@@ -434,7 +471,7 @@ impl eframe::App for ChromaApp {
                 });
 
                 // ================= 调色板视口 =================
-                if self.show_palette_window && self.main_minimized == false {
+                if self.show_palette_window && !self.main_minimized {
                     let palette_viewport_id = ViewportId::from_hash_of("chroma_palette_window");
 
                     let default_pos = if let Some(m_rect) = self.main_window_rect {
@@ -455,8 +492,13 @@ impl eframe::App for ChromaApp {
 
                     let mut apply_color = false;
                     let mut close_dialog = false;
+
+                    // 传递给调色板子视口的局部状态
                     let mut temp_c = self.temp_palette_color;
                     let mut input_mode = self.palette_input_mode;
+                    let mut rgb_local = self.rgb_cache;
+                    let mut hsv_local = self.hsv_cache;
+                    let mut hsl_local = self.hsl_cache;
                     let mut cmyk_local = self.cmyk_cache;
                     let cur_lang = self.lang;
 
@@ -495,7 +537,7 @@ impl eframe::App for ChromaApp {
                                 title_ui.horizontal_centered(|ui| {
                                     ui.add_space(10.0);
 
-                                    // 动态小圆点，直接绑定当前正在调节的颜色 temp_c！
+                                    // 动态小圆点
                                     let (dot_rect, _) = ui.allocate_exact_size(Vec2::new(14.0, 14.0), egui::Sense::hover());
                                     ui.painter().circle_filled(dot_rect.center(), 7.0, temp_c.to_color32());
                                     ui.painter().circle_stroke(
@@ -581,9 +623,15 @@ impl eframe::App for ChromaApp {
                                         if let Some(pos) = board_resp.interact_pointer_pos() {
                                             let norm_x = ((pos.x - board_rect.min.x) / board_rect.width()).clamp(0.0, 1.0);
                                             let norm_y = ((pos.y - board_rect.min.y) / board_rect.height()).clamp(0.0, 1.0);
-                                            let h = norm_x * 360.0;
-                                            let l = 100.0 - norm_y * 80.0;
+                                            let h = (norm_x * 360.0).round();
+                                            let l = (100.0 - norm_y * 80.0).round();
                                             temp_c = ColorModel::from_hsl(h, 100.0, l);
+
+                                            // 同步各缓存
+                                            rgb_local = (temp_c.r, temp_c.g, temp_c.b);
+                                            let (hh, sh, vh) = temp_c.to_hsv();
+                                            hsv_local = (hh.round(), sh.round(), vh.round());
+                                            hsl_local = (h, 100.0, l);
                                             cmyk_local = temp_c.to_cmyk();
                                         }
                                     }
@@ -591,7 +639,8 @@ impl eframe::App for ChromaApp {
                                     p_ui.add_space(8.0);
 
                                     let (lum_rect, lum_resp) = p_ui.allocate_exact_size(Vec2::new(22.0, 160.0), egui::Sense::click_and_drag());
-                                    let (h_cur, s_cur, _) = temp_c.to_hsl();
+                                    let h_cur = hsl_local.0;
+                                    let s_cur = hsl_local.1;
 
                                     for iy in 0..16 {
                                         let factor = 1.0 - (iy as f32 / 16.0);
@@ -607,8 +656,13 @@ impl eframe::App for ChromaApp {
                                     if lum_resp.clicked() || lum_resp.dragged() {
                                         if let Some(pos) = lum_resp.interact_pointer_pos() {
                                             let norm_y = ((pos.y - lum_rect.min.y) / lum_rect.height()).clamp(0.0, 1.0);
-                                            let l_new = (1.0 - norm_y) * 100.0;
+                                            let l_new = ((1.0 - norm_y) * 100.0).round();
+                                            hsl_local.2 = l_new;
                                             temp_c = ColorModel::from_hsl(h_cur, s_cur, l_new);
+
+                                            rgb_local = (temp_c.r, temp_c.g, temp_c.b);
+                                            let (hh, sh, vh) = temp_c.to_hsv();
+                                            hsv_local = (hh.round(), sh.round(), vh.round());
                                             cmyk_local = temp_c.to_cmyk();
                                         }
                                     }
@@ -634,7 +688,18 @@ impl eframe::App for ChromaApp {
                                                 if g_ui.add(egui::TextEdit::singleline(&mut hex_val).desired_width(155.0)).changed() {
                                                     if let Some(nc) = ColorModel::from_hex(&hex_val) {
                                                         temp_c = nc;
-                                                        cmyk_local = temp_c.to_cmyk();
+                                                        rgb_local = (nc.r, nc.g, nc.b);
+                                                        let (hh, sh, vh) = nc.to_hsv();
+                                                        if sh > 0.001 && vh > 0.001 { hsv_local.0 = hh.round(); }
+                                                        hsv_local.1 = sh.round();
+                                                        hsv_local.2 = vh.round();
+
+                                                        let (hl, sl, ll) = nc.to_hsl();
+                                                        if sl > 0.001 && ll > 0.001 && ll < 99.999 { hsl_local.0 = hl.round(); }
+                                                        hsl_local.1 = sl.round();
+                                                        hsl_local.2 = ll.round();
+
+                                                        cmyk_local = nc.to_cmyk();
                                                     }
                                                 }
                                                 g_ui.end_row();
@@ -643,7 +708,6 @@ impl eframe::App for ChromaApp {
                                                 g_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                                     ui.label(RichText::new(p_t.mode_label).size(12.0).color(Color32::from_rgb(120, 125, 135)));
                                                 });
-                                                let prev_mode = input_mode;
                                                 egui::ComboBox::from_id_salt("palette_mode_select")
                                                     .selected_text(match input_mode {
                                                         PaletteInputMode::Rgb => "RGB",
@@ -658,19 +722,16 @@ impl eframe::App for ChromaApp {
                                                         cb_ui.selectable_value(&mut input_mode, PaletteInputMode::Hsl, "HSL");
                                                         cb_ui.selectable_value(&mut input_mode, PaletteInputMode::Cmyk, "CMYK");
                                                     });
-                                                if prev_mode != input_mode && input_mode == PaletteInputMode::Cmyk {
-                                                    cmyk_local = temp_c.to_cmyk();
-                                                }
                                                 g_ui.end_row();
 
                                                 g_ui.spacing_mut().slider_width = 95.0;
 
-                                                // 3. 通道联动
+                                                // 3. 通道联动：基于本地状态缓存，完全杜绝奇异点状态擦除
                                                 match input_mode {
                                                     PaletteInputMode::Rgb => {
-                                                        let mut r = temp_c.r;
-                                                        let mut g = temp_c.g;
-                                                        let mut b = temp_c.b;
+                                                        let mut r = rgb_local.0;
+                                                        let mut g = rgb_local.1;
+                                                        let mut b = rgb_local.2;
 
                                                         g_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                                             ui.label(RichText::new(p_t.red).size(12.0));
@@ -678,7 +739,8 @@ impl eframe::App for ChromaApp {
                                                         let r_slider = g_ui.add(egui::Slider::new(&mut r, 0..=255).show_value(false));
                                                         let r_drag = g_ui.add(egui::DragValue::new(&mut r).range(0..=255).speed(1.0));
                                                         if r_slider.changed() || r_drag.changed() {
-                                                            temp_c = ColorModel::new(r, g, b);
+                                                            rgb_local.0 = r;
+                                                            temp_c = ColorModel::new(rgb_local.0, rgb_local.1, rgb_local.2);
                                                             cmyk_local = temp_c.to_cmyk();
                                                         }
                                                         g_ui.end_row();
@@ -689,7 +751,8 @@ impl eframe::App for ChromaApp {
                                                         let g_slider = g_ui.add(egui::Slider::new(&mut g, 0..=255).show_value(false));
                                                         let g_drag = g_ui.add(egui::DragValue::new(&mut g).range(0..=255).speed(1.0));
                                                         if g_slider.changed() || g_drag.changed() {
-                                                            temp_c = ColorModel::new(r, g, b);
+                                                            rgb_local.1 = g;
+                                                            temp_c = ColorModel::new(rgb_local.0, rgb_local.1, rgb_local.2);
                                                             cmyk_local = temp_c.to_cmyk();
                                                         }
                                                         g_ui.end_row();
@@ -700,95 +763,159 @@ impl eframe::App for ChromaApp {
                                                         let b_slider = g_ui.add(egui::Slider::new(&mut b, 0..=255).show_value(false));
                                                         let b_drag = g_ui.add(egui::DragValue::new(&mut b).range(0..=255).speed(1.0));
                                                         if b_slider.changed() || b_drag.changed() {
-                                                            temp_c = ColorModel::new(r, g, b);
+                                                            rgb_local.2 = b;
+                                                            temp_c = ColorModel::new(rgb_local.0, rgb_local.1, rgb_local.2);
                                                             cmyk_local = temp_c.to_cmyk();
                                                         }
                                                         g_ui.end_row();
                                                     }
                                                     PaletteInputMode::Hsv => {
-                                                        let (mut h, mut s, mut v) = temp_c.to_hsv();
+                                                        let mut h = hsv_local.0;
+                                                        let mut s = hsv_local.1;
+                                                        let mut v = hsv_local.2;
+                                                        let mut hsv_changed = false;
 
                                                         g_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                                             ui.label(RichText::new(p_t.hue).size(12.0));
                                                         });
-                                                        let h_slider = g_ui.add(egui::Slider::new(&mut h, 0.0..=360.0).show_value(false));
-                                                        let h_drag = g_ui.add(egui::DragValue::new(&mut h).range(0.0..=360.0).suffix("°"));
+                                                        let h_slider = g_ui.add(egui::Slider::new(&mut h, 0.0..=360.0).step_by(1.0).show_value(false));
+                                                        let h_drag = g_ui.add(
+                                                            egui::DragValue::new(&mut h)
+                                                                .range(0.0..=360.0)
+                                                                .speed(1.0)
+                                                                .custom_formatter(|n, _| format!("{:.0}°", n.round()))
+                                                                .custom_parser(|str| str.trim_end_matches('°').trim().parse::<f64>().ok()),
+                                                        );
                                                         if h_slider.changed() || h_drag.changed() {
-                                                            temp_c = ColorModel::from_hsv(h, s, v);
-                                                            cmyk_local = temp_c.to_cmyk();
+                                                            hsv_local.0 = h.round();
+                                                            hsv_changed = true;
                                                         }
                                                         g_ui.end_row();
 
                                                         g_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                                             ui.label(RichText::new(p_t.sat).size(12.0));
                                                         });
-                                                        let s_slider = g_ui.add(egui::Slider::new(&mut s, 0.0..=100.0).show_value(false));
-                                                        let s_drag = g_ui.add(egui::DragValue::new(&mut s).range(0.0..=100.0).suffix("%"));
+                                                        let s_slider = g_ui.add(egui::Slider::new(&mut s, 0.0..=100.0).step_by(1.0).show_value(false));
+                                                        let s_drag = g_ui.add(
+                                                            egui::DragValue::new(&mut s)
+                                                                .range(0.0..=100.0)
+                                                                .speed(1.0)
+                                                                .custom_formatter(|n, _| format!("{:.0}%", n.round()))
+                                                                .custom_parser(|str| str.trim_end_matches('%').trim().parse::<f64>().ok()),
+                                                        );
                                                         if s_slider.changed() || s_drag.changed() {
-                                                            temp_c = ColorModel::from_hsv(h, s, v);
-                                                            cmyk_local = temp_c.to_cmyk();
+                                                            hsv_local.1 = s.round();
+                                                            hsv_changed = true;
                                                         }
                                                         g_ui.end_row();
 
                                                         g_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                                             ui.label(RichText::new(p_t.val).size(12.0));
                                                         });
-                                                        let v_slider = g_ui.add(egui::Slider::new(&mut v, 0.0..=100.0).show_value(false));
-                                                        let v_drag = g_ui.add(egui::DragValue::new(&mut v).range(0.0..=100.0).suffix("%"));
+                                                        let v_slider = g_ui.add(egui::Slider::new(&mut v, 0.0..=100.0).step_by(1.0).show_value(false));
+                                                        let v_drag = g_ui.add(
+                                                            egui::DragValue::new(&mut v)
+                                                                .range(0.0..=100.0)
+                                                                .speed(1.0)
+                                                                .custom_formatter(|n, _| format!("{:.0}%", n.round()))
+                                                                .custom_parser(|str| str.trim_end_matches('%').trim().parse::<f64>().ok()),
+                                                        );
                                                         if v_slider.changed() || v_drag.changed() {
-                                                            temp_c = ColorModel::from_hsv(h, s, v);
-                                                            cmyk_local = temp_c.to_cmyk();
+                                                            hsv_local.2 = v.round();
+                                                            hsv_changed = true;
                                                         }
                                                         g_ui.end_row();
+
+                                                        if hsv_changed {
+                                                            temp_c = ColorModel::from_hsv(hsv_local.0, hsv_local.1, hsv_local.2);
+                                                            rgb_local = (temp_c.r, temp_c.g, temp_c.b);
+                                                            cmyk_local = temp_c.to_cmyk();
+                                                        }
                                                     }
                                                     PaletteInputMode::Hsl => {
-                                                        let (mut h, mut s, mut l) = temp_c.to_hsl();
+                                                        let mut h = hsl_local.0;
+                                                        let mut s = hsl_local.1;
+                                                        let mut l = hsl_local.2;
+                                                        let mut hsl_changed = false;
 
                                                         g_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                                             ui.label(RichText::new(p_t.hue).size(12.0));
                                                         });
-                                                        let h_slider = g_ui.add(egui::Slider::new(&mut h, 0.0..=360.0).show_value(false));
-                                                        let h_drag = g_ui.add(egui::DragValue::new(&mut h).range(0.0..=360.0).suffix("°"));
+                                                        let h_slider = g_ui.add(egui::Slider::new(&mut h, 0.0..=360.0).step_by(1.0).show_value(false));
+                                                        let h_drag = g_ui.add(
+                                                            egui::DragValue::new(&mut h)
+                                                                .range(0.0..=360.0)
+                                                                .speed(1.0)
+                                                                .custom_formatter(|n, _| format!("{:.0}°", n.round()))
+                                                                .custom_parser(|str| str.trim_end_matches('°').trim().parse::<f64>().ok()),
+                                                        );
                                                         if h_slider.changed() || h_drag.changed() {
-                                                            temp_c = ColorModel::from_hsl(h, s, l);
-                                                            cmyk_local = temp_c.to_cmyk();
+                                                            hsl_local.0 = h.round();
+                                                            hsl_changed = true;
                                                         }
                                                         g_ui.end_row();
 
                                                         g_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                                             ui.label(RichText::new(p_t.sat).size(12.0));
                                                         });
-                                                        let s_slider = g_ui.add(egui::Slider::new(&mut s, 0.0..=100.0).show_value(false));
-                                                        let s_drag = g_ui.add(egui::DragValue::new(&mut s).range(0.0..=100.0).suffix("%"));
+                                                        let s_slider = g_ui.add(egui::Slider::new(&mut s, 0.0..=100.0).step_by(1.0).show_value(false));
+                                                        let s_drag = g_ui.add(
+                                                            egui::DragValue::new(&mut s)
+                                                                .range(0.0..=100.0)
+                                                                .speed(1.0)
+                                                                .custom_formatter(|n, _| format!("{:.0}%", n.round()))
+                                                                .custom_parser(|str| str.trim_end_matches('%').trim().parse::<f64>().ok()),
+                                                        );
                                                         if s_slider.changed() || s_drag.changed() {
-                                                            temp_c = ColorModel::from_hsl(h, s, l);
-                                                            cmyk_local = temp_c.to_cmyk();
+                                                            hsl_local.1 = s.round();
+                                                            hsl_changed = true;
                                                         }
                                                         g_ui.end_row();
 
                                                         g_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                                             ui.label(RichText::new(p_t.lit).size(12.0));
                                                         });
-                                                        let l_slider = g_ui.add(egui::Slider::new(&mut l, 0.0..=100.0).show_value(false));
-                                                        let l_drag = g_ui.add(egui::DragValue::new(&mut l).range(0.0..=100.0).suffix("%"));
+                                                        let l_slider = g_ui.add(egui::Slider::new(&mut l, 0.0..=100.0).step_by(1.0).show_value(false));
+                                                        let l_drag = g_ui.add(
+                                                            egui::DragValue::new(&mut l)
+                                                                .range(0.0..=100.0)
+                                                                .speed(1.0)
+                                                                .custom_formatter(|n, _| format!("{:.0}%", n.round()))
+                                                                .custom_parser(|str| str.trim_end_matches('%').trim().parse::<f64>().ok()),
+                                                        );
                                                         if l_slider.changed() || l_drag.changed() {
-                                                            temp_c = ColorModel::from_hsl(h, s, l);
-                                                            cmyk_local = temp_c.to_cmyk();
+                                                            hsl_local.2 = l.round();
+                                                            hsl_changed = true;
                                                         }
                                                         g_ui.end_row();
+
+                                                        if hsl_changed {
+                                                            temp_c = ColorModel::from_hsl(hsl_local.0, hsl_local.1, hsl_local.2);
+                                                            rgb_local = (temp_c.r, temp_c.g, temp_c.b);
+                                                            cmyk_local = temp_c.to_cmyk();
+                                                        }
                                                     }
                                                     PaletteInputMode::Cmyk => {
-                                                        let (mut c, mut m, mut y, mut k) = cmyk_local;
+                                                        let mut c = cmyk_local.0;
+                                                        let mut m = cmyk_local.1;
+                                                        let mut y = cmyk_local.2;
+                                                        let mut k = cmyk_local.3;
                                                         let mut cmyk_changed = false;
 
                                                         // --- Cyan ---
                                                         g_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                                             ui.label(RichText::new(p_t.cyan).size(12.0));
                                                         });
-                                                        let c_slider = g_ui.add(egui::Slider::new(&mut c, 0.0..=100.0).show_value(false));
-                                                        let c_drag = g_ui.add(egui::DragValue::new(&mut c).range(0.0..=100.0).suffix("%"));
+                                                        let c_slider = g_ui.add(egui::Slider::new(&mut c, 0.0..=100.0).step_by(1.0).show_value(false));
+                                                        let c_drag = g_ui.add(
+                                                            egui::DragValue::new(&mut c)
+                                                                .range(0.0..=100.0)
+                                                                .speed(1.0)
+                                                                .custom_formatter(|n, _| format!("{:.0}%", n.round()))
+                                                                .custom_parser(|s| s.trim_end_matches('%').trim().parse::<f64>().ok()),
+                                                        );
                                                         if c_slider.changed() || c_drag.changed() {
-                                                            cmyk_local.0 = c;
+                                                            cmyk_local.0 = c.round();
                                                             cmyk_changed = true;
                                                         }
                                                         g_ui.end_row();
@@ -797,10 +924,16 @@ impl eframe::App for ChromaApp {
                                                         g_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                                             ui.label(RichText::new(p_t.magenta).size(12.0));
                                                         });
-                                                        let m_slider = g_ui.add(egui::Slider::new(&mut m, 0.0..=100.0).show_value(false));
-                                                        let m_drag = g_ui.add(egui::DragValue::new(&mut m).range(0.0..=100.0).suffix("%"));
+                                                        let m_slider = g_ui.add(egui::Slider::new(&mut m, 0.0..=100.0).step_by(1.0).show_value(false));
+                                                        let m_drag = g_ui.add(
+                                                            egui::DragValue::new(&mut m)
+                                                                .range(0.0..=100.0)
+                                                                .speed(1.0)
+                                                                .custom_formatter(|n, _| format!("{:.0}%", n.round()))
+                                                                .custom_parser(|s| s.trim_end_matches('%').trim().parse::<f64>().ok()),
+                                                        );
                                                         if m_slider.changed() || m_drag.changed() {
-                                                            cmyk_local.1 = m;
+                                                            cmyk_local.1 = m.round();
                                                             cmyk_changed = true;
                                                         }
                                                         g_ui.end_row();
@@ -809,10 +942,16 @@ impl eframe::App for ChromaApp {
                                                         g_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                                             ui.label(RichText::new(p_t.yellow).size(12.0));
                                                         });
-                                                        let y_slider = g_ui.add(egui::Slider::new(&mut y, 0.0..=100.0).show_value(false));
-                                                        let y_drag = g_ui.add(egui::DragValue::new(&mut y).range(0.0..=100.0).suffix("%"));
+                                                        let y_slider = g_ui.add(egui::Slider::new(&mut y, 0.0..=100.0).step_by(1.0).show_value(false));
+                                                        let y_drag = g_ui.add(
+                                                            egui::DragValue::new(&mut y)
+                                                                .range(0.0..=100.0)
+                                                                .speed(1.0)
+                                                                .custom_formatter(|n, _| format!("{:.0}%", n.round()))
+                                                                .custom_parser(|s| s.trim_end_matches('%').trim().parse::<f64>().ok()),
+                                                        );
                                                         if y_slider.changed() || y_drag.changed() {
-                                                            cmyk_local.2 = y;
+                                                            cmyk_local.2 = y.round();
                                                             cmyk_changed = true;
                                                         }
                                                         g_ui.end_row();
@@ -821,16 +960,23 @@ impl eframe::App for ChromaApp {
                                                         g_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                                             ui.label(RichText::new(p_t.black).size(12.0));
                                                         });
-                                                        let k_slider = g_ui.add(egui::Slider::new(&mut k, 0.0..=100.0).show_value(false));
-                                                        let k_drag = g_ui.add(egui::DragValue::new(&mut k).range(0.0..=100.0).suffix("%"));
+                                                        let k_slider = g_ui.add(egui::Slider::new(&mut k, 0.0..=100.0).step_by(1.0).show_value(false));
+                                                        let k_drag = g_ui.add(
+                                                            egui::DragValue::new(&mut k)
+                                                                .range(0.0..=100.0)
+                                                                .speed(1.0)
+                                                                .custom_formatter(|n, _| format!("{:.0}%", n.round()))
+                                                                .custom_parser(|s| s.trim_end_matches('%').trim().parse::<f64>().ok()),
+                                                        );
                                                         if k_slider.changed() || k_drag.changed() {
-                                                            cmyk_local.3 = k;
+                                                            cmyk_local.3 = k.round();
                                                             cmyk_changed = true;
                                                         }
                                                         g_ui.end_row();
 
                                                         if cmyk_changed {
                                                             temp_c = ColorModel::from_cmyk(cmyk_local.0, cmyk_local.1, cmyk_local.2, cmyk_local.3);
+                                                            rgb_local = (temp_c.r, temp_c.g, temp_c.b);
                                                         }
                                                     }
                                                 }
@@ -867,7 +1013,12 @@ impl eframe::App for ChromaApp {
 
                                             if s_resp.clicked() {
                                                 temp_c = col;
-                                                cmyk_local = temp_c.to_cmyk();
+                                                rgb_local = (col.r, col.g, col.b);
+                                                let (hh, sh, vh) = col.to_hsv();
+                                                hsv_local = (hh.round(), sh.round(), vh.round());
+                                                let (hl, sl, ll) = col.to_hsl();
+                                                hsl_local = (hl.round(), sl.round(), ll.round());
+                                                cmyk_local = col.to_cmyk();
                                             }
 
                                             if (idx + 1) % 10 == 0 {
@@ -911,6 +1062,9 @@ impl eframe::App for ChromaApp {
 
                     self.palette_input_mode = input_mode;
                     self.temp_palette_color = temp_c;
+                    self.rgb_cache = rgb_local;
+                    self.hsv_cache = hsv_local;
+                    self.hsl_cache = hsl_local;
                     self.cmyk_cache = cmyk_local;
 
                     if apply_color {
