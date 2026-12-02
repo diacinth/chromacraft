@@ -21,12 +21,65 @@ pub enum PaletteInputMode {
     Cmyk,
 }
 
+#[derive(PartialEq, Clone, Copy)]
+pub enum ThemePreference {
+    Light,
+    Dark,
+}
+
+#[derive(Clone, Copy)]
+pub struct ThemeColors {
+    pub bg_color: Color32,
+    pub border_color: Color32,
+    pub card_bg: Color32,
+    pub card_border: Color32,
+    pub text_primary: Color32,
+    pub text_secondary: Color32,
+    pub btn_bg: Color32,
+    pub btn_border: Color32,
+    pub close_btn_hover: Color32,
+    pub min_btn_hover: Color32,
+}
+
+impl ThemeColors {
+    pub fn new(is_dark: bool) -> Self {
+        if is_dark {
+            Self {
+                bg_color: Color32::from_rgb(32, 34, 38),
+                border_color: Color32::from_rgb(60, 64, 72),
+                card_bg: Color32::from_rgb(42, 45, 52),
+                card_border: Color32::from_rgb(58, 62, 70),
+                text_primary: Color32::from_rgb(235, 238, 242),
+                text_secondary: Color32::from_rgb(160, 166, 178),
+                btn_bg: Color32::from_rgb(44, 48, 56),
+                btn_border: Color32::from_rgb(65, 70, 80),
+                close_btn_hover: Color32::from_rgb(232, 17, 35),
+                min_btn_hover: Color32::from_rgb(50, 54, 62),
+            }
+        } else {
+            Self {
+                bg_color: Color32::from_rgb(243, 246, 251),
+                border_color: Color32::from_rgb(215, 222, 232),
+                card_bg: Color32::WHITE,
+                card_border: Color32::from_rgb(225, 230, 238),
+                text_primary: Color32::from_rgb(45, 50, 60),
+                text_secondary: Color32::from_rgb(110, 115, 125),
+                btn_bg: Color32::WHITE,
+                btn_border: Color32::from_rgb(215, 222, 232),
+                close_btn_hover: Color32::from_rgb(232, 17, 35),
+                min_btn_hover: Color32::from_rgb(225, 230, 238),
+            }
+        }
+    }
+}
+
 pub struct ChromaApp {
     pub mode: AppMode,
     pub initial_launch: bool,
     pub current_color: ColorModel,
     pub history: VecDeque<ColorModel>,
     pub lang: Language,
+    pub theme_preference: ThemePreference,
 
     // 主面板绑定的 5 大核心颜色输入框
     pub hex_input: String,
@@ -65,13 +118,14 @@ impl Default for ChromaApp {
         let (h_hsl, s_hsl, l_hsl) = initial.to_hsl();
 
         let mut app = Self {
-            mode: AppMode::Picking, // 启动即进入吸管状态，跟随鼠标
+            mode: AppMode::Picking,
             initial_launch: true,
             current_color: initial,
             temp_palette_color: initial,
             palette_input_mode: PaletteInputMode::Rgb,
             history,
             lang: Language::Zh,
+            theme_preference: ThemePreference::Light,
             hex_input: String::new(),
             rgb_input: String::new(),
             hsl_input: String::new(),
@@ -92,6 +146,10 @@ impl Default for ChromaApp {
 }
 
 impl ChromaApp {
+    pub fn is_dark_mode(&self) -> bool {
+        self.theme_preference == ThemePreference::Dark
+    }
+
     pub fn sync_inputs_from_color(&mut self) {
         self.hex_input = self.current_color.to_hex();
         self.rgb_input = self.current_color.to_rgb_str();
@@ -119,12 +177,10 @@ impl ChromaApp {
         }
     }
 
-    /// 调色板从外部色彩（如 HEX、画板点击、色块点击）更新时，全面同步各通道缓存
     pub fn sync_palette_caches_from(&mut self, color: ColorModel) {
         self.temp_palette_color = color;
         self.rgb_cache = (color.r, color.g, color.b);
 
-        // 如果是灰度/极端值，保留先前的色相，避免被 0 度冲刷
         let (new_h_hsv, new_s_hsv, new_v_hsv) = color.to_hsv();
         if new_s_hsv > 0.001 && new_v_hsv > 0.001 {
             self.hsv_cache.0 = new_h_hsv.round();
@@ -147,15 +203,21 @@ impl eframe::App for ChromaApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let t = get_text(self.lang);
+        let is_dark = self.is_dark_mode();
+        let theme = ThemeColors::new(is_dark);
 
-        ctx.set_visuals(egui::Visuals::light());
+        if is_dark {
+            ctx.set_visuals(egui::Visuals::dark());
+        } else {
+            ctx.set_visuals(egui::Visuals::light());
+        }
+
         self.main_minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
 
         match self.mode {
             AppMode::Picking => {
                 ctx.request_repaint();
 
-                // 取消取色 (ESC 键)
                 let egui_esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
                 if ScreenTracker::is_escape_pressed() || egui_esc {
                     if self.initial_launch {
@@ -167,7 +229,6 @@ impl eframe::App for ChromaApp {
                     return;
                 }
 
-                // 全平台统一：物理微型窗口跟随鼠标
                 let (mouse_x, mouse_y, color) = ScreenTracker::get_cursor_pixel();
                 self.current_color = color;
 
@@ -180,7 +241,7 @@ impl eframe::App for ChromaApp {
                 let painter = ui.painter().clone();
                 let rect = ui.available_rect_before_wrap();
 
-                painter.rect_filled(rect, CornerRadius::same(10), Color32::WHITE);
+                painter.rect_filled(rect, CornerRadius::same(10), theme.card_bg);
                 painter.rect_stroke(
                     rect,
                     CornerRadius::same(10),
@@ -204,11 +265,10 @@ impl eframe::App for ChromaApp {
                         RichText::new(color.to_hex().to_lowercase())
                             .font(egui::FontId::monospace(15.0))
                             .strong()
-                            .color(Color32::from_rgb(25, 30, 40)),
+                            .color(theme.text_primary),
                     );
                 });
 
-                // 鼠标左键点击确认采色
                 let egui_clicked = ui.input(|i| i.pointer.primary_clicked() || i.pointer.any_click());
                 if ScreenTracker::is_left_clicked() || egui_clicked {
                     self.set_color(color);
@@ -226,11 +286,11 @@ impl eframe::App for ChromaApp {
                 let full_rect = ui.available_rect_before_wrap();
 
                 // 现代 Fluent 圆角卡片背景与外框
-                painter.rect_filled(full_rect, CornerRadius::same(8), Color32::from_rgb(243, 246, 251));
+                painter.rect_filled(full_rect, CornerRadius::same(8), theme.bg_color);
                 painter.rect_stroke(
                     full_rect,
                     CornerRadius::same(8),
-                    Stroke::new(1.0, Color32::from_rgb(215, 222, 232)),
+                    Stroke::new(1.0, theme.border_color),
                     StrokeKind::Outside,
                 );
 
@@ -246,27 +306,26 @@ impl eframe::App for ChromaApp {
                     title_ui.horizontal_centered(|ui| {
                         ui.add_space(10.0);
                         
-                        // 精致动态小圆点
                         let (icon_rect, _) = ui.allocate_exact_size(Vec2::new(14.0, 14.0), egui::Sense::hover());
                         ui.painter().circle_filled(icon_rect.center(), 7.0, self.current_color.to_color32());
                         ui.painter().circle_stroke(icon_rect.center(), 7.0, Stroke::new(1.0, Color32::from_black_alpha(25)));
 
                         ui.add_space(6.0);
-                        ui.label(RichText::new(t.app_name).strong().size(12.5).color(Color32::from_rgb(45, 50, 60)));
+                        ui.label(RichText::new(t.app_name).strong().size(12.5).color(theme.text_primary));
 
                         // 右侧最小化和关闭按钮
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             // 关闭按钮 ✕
                             let (close_rect, close_resp) = ui.allocate_exact_size(Vec2::new(38.0, 28.0), egui::Sense::click());
                             let close_bg = if close_resp.hovered() {
-                                Color32::from_rgb(232, 17, 35)
+                                theme.close_btn_hover
                             } else {
                                 Color32::TRANSPARENT
                             };
                             let close_fg = if close_resp.hovered() {
                                 Color32::WHITE
                             } else {
-                                Color32::from_rgb(90, 95, 105)
+                                theme.text_secondary
                             };
                             ui.painter().rect_filled(close_rect, CornerRadius { nw: 0, ne: 8, sw: 0, se: 0 }, close_bg);
                             
@@ -282,14 +341,14 @@ impl eframe::App for ChromaApp {
                             // 最小化按钮 ─
                             let (min_rect, min_resp) = ui.allocate_exact_size(Vec2::new(38.0, 28.0), egui::Sense::click());
                             let min_bg = if min_resp.hovered() {
-                                Color32::from_rgb(225, 230, 238)
+                                theme.min_btn_hover
                             } else {
                                 Color32::TRANSPARENT
                             };
                             ui.painter().rect_filled(min_rect, CornerRadius::ZERO, min_bg);
 
                             let m_center = min_rect.center();
-                            ui.painter().line_segment([Pos2::new(m_center.x - 5.0, m_center.y), Pos2::new(m_center.x + 5.0, m_center.y)], Stroke::new(1.2, Color32::from_rgb(90, 95, 105)));
+                            ui.painter().line_segment([Pos2::new(m_center.x - 5.0, m_center.y), Pos2::new(m_center.x + 5.0, m_center.y)], Stroke::new(1.2, theme.text_secondary));
 
                             if min_resp.clicked() {
                                 ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
@@ -307,25 +366,29 @@ impl eframe::App for ChromaApp {
                             RichText::new(t.pick_btn)
                                 .size(13.0)
                                 .strong()
-                                .color(Color32::from_rgb(30, 30, 35)),
+                                .color(theme.text_primary),
                         )
                         .corner_radius(CornerRadius::same(6))
-                        .fill(Color32::WHITE)
-                        .stroke(Stroke::new(1.0, Color32::from_rgb(215, 222, 232)));
+                        .fill(theme.btn_bg)
+                        .stroke(Stroke::new(1.0, theme.btn_border));
 
                         if ui.add(pick_btn).clicked() {
                             self.mode = AppMode::Picking;
                             ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(130.0, 40.0)));
                         }
 
-                        let palette_btn = egui::Button::new(RichText::new(t.palette_btn).size(13.0))
-                            .corner_radius(CornerRadius::same(6))
-                            .fill(if self.show_palette_window {
-                                Color32::from_rgb(220, 235, 252)
-                            } else {
-                                Color32::WHITE
-                            })
-                            .stroke(Stroke::new(1.0, Color32::from_rgb(215, 222, 232)));
+                        let palette_btn = egui::Button::new(
+                            RichText::new(t.palette_btn)
+                                .size(13.0)
+                                .color(theme.text_primary),
+                        )
+                        .corner_radius(CornerRadius::same(6))
+                        .fill(if self.show_palette_window {
+                            if is_dark { Color32::from_rgb(30, 60, 95) } else { Color32::from_rgb(220, 235, 252) }
+                        } else {
+                            theme.btn_bg
+                        })
+                        .stroke(Stroke::new(1.0, theme.btn_border));
 
                         if ui.add(palette_btn).clicked() {
                             self.show_palette_window = !self.show_palette_window;
@@ -334,12 +397,37 @@ impl eframe::App for ChromaApp {
                             }
                         }
 
+                        // 右侧：语言按钮 与 主题切换按钮
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.add_space(14.0);
-                            if ui.button(RichText::new(t.lang_btn).size(12.0)).clicked() {
+                            
+                            // 语言切换
+                            let lang_btn = egui::Button::new(RichText::new(t.lang_btn).size(12.0).color(theme.text_primary))
+                                .corner_radius(CornerRadius::same(6))
+                                .fill(theme.btn_bg)
+                                .stroke(Stroke::new(1.0, theme.btn_border));
+                            if ui.add(lang_btn).clicked() {
                                 self.lang = match self.lang {
                                     Language::Zh => Language::En,
                                     Language::En => Language::Zh,
+                                };
+                            }
+
+                            ui.add_space(4.0);
+
+                            // 主题切换（Light <-> Dark）
+                            let theme_text = match self.theme_preference {
+                                ThemePreference::Light => t.theme_dark,
+                                ThemePreference::Dark => t.theme_light,
+                            };
+                            let theme_btn = egui::Button::new(RichText::new(theme_text).size(12.0).color(theme.text_primary))
+                                .corner_radius(CornerRadius::same(6))
+                                .fill(theme.btn_bg)
+                                .stroke(Stroke::new(1.0, theme.btn_border));
+                            if ui.add(theme_btn).clicked() {
+                                self.theme_preference = match self.theme_preference {
+                                    ThemePreference::Light => ThemePreference::Dark,
+                                    ThemePreference::Dark => ThemePreference::Light,
                                 };
                             }
                         });
@@ -359,14 +447,14 @@ impl eframe::App for ChromaApp {
                             ui.painter().circle_stroke(
                                 rect.center(),
                                 10.0,
-                                Stroke::new(1.0, Color32::from_black_alpha(20)),
+                                Stroke::new(1.0, Color32::from_black_alpha(25)),
                             );
 
                             if is_current {
                                 ui.painter().circle_stroke(
                                     rect.center(),
                                     13.0,
-                                    Stroke::new(2.5, Color32::from_rgb(0, 102, 204)),
+                                    Stroke::new(2.5, Color32::from_rgb(0, 120, 240)),
                                 );
                             }
 
@@ -406,12 +494,14 @@ impl eframe::App for ChromaApp {
                             };
                             ui.painter().rect_filled(seg_rect, rounding, self.current_color.tint(f));
                         }
+                        // 给渐变柱加一层微边框，确保深色下纯黑段不隐形
+                        ui.painter().rect_stroke(bar_rect, CornerRadius::same(6), Stroke::new(1.0, theme.card_border), StrokeKind::Outside);
 
                         ui.add_space(10.0);
 
                         ui.vertical(|ui| {
                             // 1. HEX
-                            if self.render_editable_card(ui, "HEX", &mut self.hex_input.clone()) {
+                            if self.render_editable_card(ui, "HEX", &mut self.hex_input.clone(), theme) {
                                 if let Some(new_c) = ColorModel::from_hex(&self.hex_input) {
                                     self.set_color(new_c);
                                 }
@@ -419,7 +509,7 @@ impl eframe::App for ChromaApp {
                             ui.add_space(4.0);
 
                             // 2. RGB
-                            if self.render_editable_card(ui, "RGB", &mut self.rgb_input.clone()) {
+                            if self.render_editable_card(ui, "RGB", &mut self.rgb_input.clone(), theme) {
                                 if let Some(new_c) = ColorModel::from_rgb_str(&self.rgb_input) {
                                     self.set_color(new_c);
                                 }
@@ -427,7 +517,7 @@ impl eframe::App for ChromaApp {
                             ui.add_space(4.0);
 
                             // 3. HSL
-                            if self.render_editable_card(ui, "HSL", &mut self.hsl_input.clone()) {
+                            if self.render_editable_card(ui, "HSL", &mut self.hsl_input.clone(), theme) {
                                 if let Some(new_c) = ColorModel::from_hsl_str(&self.hsl_input) {
                                     self.set_color(new_c);
                                 }
@@ -435,7 +525,7 @@ impl eframe::App for ChromaApp {
                             ui.add_space(4.0);
 
                             // 4. HSV
-                            if self.render_editable_card(ui, "HSV", &mut self.hsv_input.clone()) {
+                            if self.render_editable_card(ui, "HSV", &mut self.hsv_input.clone(), theme) {
                                 if let Some(new_c) = ColorModel::from_hsv_str(&self.hsv_input) {
                                     self.set_color(new_c);
                                 }
@@ -443,7 +533,7 @@ impl eframe::App for ChromaApp {
                             ui.add_space(4.0);
 
                             // 5. CMYK
-                            if self.render_editable_card(ui, "CMYK", &mut self.cmyk_input.clone()) {
+                            if self.render_editable_card(ui, "CMYK", &mut self.cmyk_input.clone(), theme) {
                                 if let Some(new_c) = ColorModel::from_cmyk_str(&self.cmyk_input) {
                                     self.set_color(new_c);
                                 }
@@ -459,7 +549,7 @@ impl eframe::App for ChromaApp {
                                 ui.add_space(14.0);
                                 ui.label(
                                     RichText::new(format!("✓ {msg}"))
-                                        .color(Color32::from_rgb(16, 124, 65))
+                                        .color(if is_dark { Color32::from_rgb(72, 199, 116) } else { Color32::from_rgb(16, 124, 65) })
                                         .strong()
                                         .size(12.0),
                                 );
@@ -493,7 +583,6 @@ impl eframe::App for ChromaApp {
                     let mut apply_color = false;
                     let mut close_dialog = false;
 
-                    // 传递给调色板子视口的局部状态
                     let mut temp_c = self.temp_palette_color;
                     let mut input_mode = self.palette_input_mode;
                     let mut rgb_local = self.rgb_cache;
@@ -507,7 +596,11 @@ impl eframe::App for ChromaApp {
                             close_dialog = true;
                         }
 
-                        p_ctx.set_visuals(egui::Visuals::light());
+                        if is_dark {
+                            p_ctx.set_visuals(egui::Visuals::dark());
+                        } else {
+                            p_ctx.set_visuals(egui::Visuals::light());
+                        }
 
                         egui::CentralPanel::default()
                             .frame(egui::Frame::NONE)
@@ -516,11 +609,11 @@ impl eframe::App for ChromaApp {
                                 let full_rect = p_ui.available_rect_before_wrap();
 
                                 // 窗口背景与阴影描边
-                                p_ui.painter().rect_filled(full_rect, CornerRadius::same(8), Color32::from_rgb(243, 246, 251));
+                                p_ui.painter().rect_filled(full_rect, CornerRadius::same(8), theme.bg_color);
                                 p_ui.painter().rect_stroke(
                                     full_rect,
                                     CornerRadius::same(8),
-                                    Stroke::new(1.0, Color32::from_rgb(215, 222, 232)),
+                                    Stroke::new(1.0, theme.border_color),
                                     StrokeKind::Outside,
                                 );
 
@@ -537,7 +630,6 @@ impl eframe::App for ChromaApp {
                                 title_ui.horizontal_centered(|ui| {
                                     ui.add_space(10.0);
 
-                                    // 动态小圆点
                                     let (dot_rect, _) = ui.allocate_exact_size(Vec2::new(14.0, 14.0), egui::Sense::hover());
                                     ui.painter().circle_filled(dot_rect.center(), 7.0, temp_c.to_color32());
                                     ui.painter().circle_stroke(
@@ -551,7 +643,7 @@ impl eframe::App for ChromaApp {
                                         RichText::new(p_t.palette_window_title)
                                             .strong()
                                             .size(12.5)
-                                            .color(Color32::from_rgb(45, 50, 60)),
+                                            .color(theme.text_primary),
                                     );
 
                                     // 右侧关闭按钮
@@ -559,14 +651,14 @@ impl eframe::App for ChromaApp {
                                         let (close_rect, close_resp) =
                                             ui.allocate_exact_size(Vec2::new(38.0, 28.0), egui::Sense::click());
                                         let close_bg = if close_resp.hovered() {
-                                            Color32::from_rgb(232, 17, 35)
+                                            theme.close_btn_hover
                                         } else {
                                             Color32::TRANSPARENT
                                         };
                                         let close_fg = if close_resp.hovered() {
                                             Color32::WHITE
                                         } else {
-                                            Color32::from_rgb(90, 95, 105)
+                                            theme.text_secondary
                                         };
                                         ui.painter().rect_filled(
                                             close_rect,
@@ -617,7 +709,7 @@ impl eframe::App for ChromaApp {
                                             painter.rect_filled(cell, CornerRadius::ZERO, ColorModel::from_hsl(hue, sat, lit).to_color32());
                                         }
                                     }
-                                    painter.rect_stroke(board_rect, CornerRadius::same(4), Stroke::new(1.0, Color32::from_rgb(210, 215, 222)), StrokeKind::Outside);
+                                    painter.rect_stroke(board_rect, CornerRadius::same(4), Stroke::new(1.0, theme.border_color), StrokeKind::Outside);
 
                                     if board_resp.clicked() || board_resp.dragged() {
                                         if let Some(pos) = board_resp.interact_pointer_pos() {
@@ -627,7 +719,6 @@ impl eframe::App for ChromaApp {
                                             let l = (100.0 - norm_y * 80.0).round();
                                             temp_c = ColorModel::from_hsl(h, 100.0, l);
 
-                                            // 同步各缓存
                                             rgb_local = (temp_c.r, temp_c.g, temp_c.b);
                                             let (hh, sh, vh) = temp_c.to_hsv();
                                             hsv_local = (hh.round(), sh.round(), vh.round());
@@ -651,7 +742,7 @@ impl eframe::App for ChromaApp {
                                         let col = ColorModel::from_hsl(h_cur, s_cur, factor * 100.0);
                                         painter.rect_filled(seg, CornerRadius::ZERO, col.to_color32());
                                     }
-                                    painter.rect_stroke(lum_rect, CornerRadius::same(4), Stroke::new(1.0, Color32::from_rgb(210, 215, 222)), StrokeKind::Outside);
+                                    painter.rect_stroke(lum_rect, CornerRadius::same(4), Stroke::new(1.0, theme.border_color), StrokeKind::Outside);
 
                                     if lum_resp.clicked() || lum_resp.dragged() {
                                         if let Some(pos) = lum_resp.interact_pointer_pos() {
@@ -682,7 +773,7 @@ impl eframe::App for ChromaApp {
                                             .show(p_ui, |g_ui| {
                                                 // 1. HEX 行
                                                 g_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                    ui.label(RichText::new("HEX:").strong().size(12.0));
+                                                    ui.label(RichText::new("HEX:").strong().size(12.0).color(theme.text_primary));
                                                 });
                                                 let mut hex_val = temp_c.to_hex();
                                                 if g_ui.add(egui::TextEdit::singleline(&mut hex_val).desired_width(155.0)).changed() {
@@ -706,7 +797,7 @@ impl eframe::App for ChromaApp {
 
                                                 // 2. 模式下拉框
                                                 g_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                    ui.label(RichText::new(p_t.mode_label).size(12.0).color(Color32::from_rgb(120, 125, 135)));
+                                                    ui.label(RichText::new(p_t.mode_label).size(12.0).color(theme.text_secondary));
                                                 });
                                                 egui::ComboBox::from_id_salt("palette_mode_select")
                                                     .selected_text(match input_mode {
@@ -726,7 +817,7 @@ impl eframe::App for ChromaApp {
 
                                                 g_ui.spacing_mut().slider_width = 95.0;
 
-                                                // 3. 通道联动：基于本地状态缓存，完全杜绝奇异点状态擦除
+                                                // 3. 通道联动：稳定本地交互缓存
                                                 match input_mode {
                                                     PaletteInputMode::Rgb => {
                                                         let mut r = rgb_local.0;
@@ -734,7 +825,7 @@ impl eframe::App for ChromaApp {
                                                         let mut b = rgb_local.2;
 
                                                         g_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                            ui.label(RichText::new(p_t.red).size(12.0));
+                                                            ui.label(RichText::new(p_t.red).size(12.0).color(theme.text_secondary));
                                                         });
                                                         let r_slider = g_ui.add(egui::Slider::new(&mut r, 0..=255).show_value(false));
                                                         let r_drag = g_ui.add(egui::DragValue::new(&mut r).range(0..=255).speed(1.0));
@@ -746,7 +837,7 @@ impl eframe::App for ChromaApp {
                                                         g_ui.end_row();
 
                                                         g_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                            ui.label(RichText::new(p_t.green).size(12.0));
+                                                            ui.label(RichText::new(p_t.green).size(12.0).color(theme.text_secondary));
                                                         });
                                                         let g_slider = g_ui.add(egui::Slider::new(&mut g, 0..=255).show_value(false));
                                                         let g_drag = g_ui.add(egui::DragValue::new(&mut g).range(0..=255).speed(1.0));
@@ -758,7 +849,7 @@ impl eframe::App for ChromaApp {
                                                         g_ui.end_row();
 
                                                         g_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                            ui.label(RichText::new(p_t.blue).size(12.0));
+                                                            ui.label(RichText::new(p_t.blue).size(12.0).color(theme.text_secondary));
                                                         });
                                                         let b_slider = g_ui.add(egui::Slider::new(&mut b, 0..=255).show_value(false));
                                                         let b_drag = g_ui.add(egui::DragValue::new(&mut b).range(0..=255).speed(1.0));
@@ -776,7 +867,7 @@ impl eframe::App for ChromaApp {
                                                         let mut hsv_changed = false;
 
                                                         g_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                            ui.label(RichText::new(p_t.hue).size(12.0));
+                                                            ui.label(RichText::new(p_t.hue).size(12.0).color(theme.text_secondary));
                                                         });
                                                         let h_slider = g_ui.add(egui::Slider::new(&mut h, 0.0..=360.0).step_by(1.0).show_value(false));
                                                         let h_drag = g_ui.add(
@@ -793,7 +884,7 @@ impl eframe::App for ChromaApp {
                                                         g_ui.end_row();
 
                                                         g_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                            ui.label(RichText::new(p_t.sat).size(12.0));
+                                                            ui.label(RichText::new(p_t.sat).size(12.0).color(theme.text_secondary));
                                                         });
                                                         let s_slider = g_ui.add(egui::Slider::new(&mut s, 0.0..=100.0).step_by(1.0).show_value(false));
                                                         let s_drag = g_ui.add(
@@ -810,7 +901,7 @@ impl eframe::App for ChromaApp {
                                                         g_ui.end_row();
 
                                                         g_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                            ui.label(RichText::new(p_t.val).size(12.0));
+                                                            ui.label(RichText::new(p_t.val).size(12.0).color(theme.text_secondary));
                                                         });
                                                         let v_slider = g_ui.add(egui::Slider::new(&mut v, 0.0..=100.0).step_by(1.0).show_value(false));
                                                         let v_drag = g_ui.add(
@@ -839,7 +930,7 @@ impl eframe::App for ChromaApp {
                                                         let mut hsl_changed = false;
 
                                                         g_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                            ui.label(RichText::new(p_t.hue).size(12.0));
+                                                            ui.label(RichText::new(p_t.hue).size(12.0).color(theme.text_secondary));
                                                         });
                                                         let h_slider = g_ui.add(egui::Slider::new(&mut h, 0.0..=360.0).step_by(1.0).show_value(false));
                                                         let h_drag = g_ui.add(
@@ -856,7 +947,7 @@ impl eframe::App for ChromaApp {
                                                         g_ui.end_row();
 
                                                         g_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                            ui.label(RichText::new(p_t.sat).size(12.0));
+                                                            ui.label(RichText::new(p_t.sat).size(12.0).color(theme.text_secondary));
                                                         });
                                                         let s_slider = g_ui.add(egui::Slider::new(&mut s, 0.0..=100.0).step_by(1.0).show_value(false));
                                                         let s_drag = g_ui.add(
@@ -873,7 +964,7 @@ impl eframe::App for ChromaApp {
                                                         g_ui.end_row();
 
                                                         g_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                            ui.label(RichText::new(p_t.lit).size(12.0));
+                                                            ui.label(RichText::new(p_t.lit).size(12.0).color(theme.text_secondary));
                                                         });
                                                         let l_slider = g_ui.add(egui::Slider::new(&mut l, 0.0..=100.0).step_by(1.0).show_value(false));
                                                         let l_drag = g_ui.add(
@@ -904,7 +995,7 @@ impl eframe::App for ChromaApp {
 
                                                         // --- Cyan ---
                                                         g_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                            ui.label(RichText::new(p_t.cyan).size(12.0));
+                                                            ui.label(RichText::new(p_t.cyan).size(12.0).color(theme.text_secondary));
                                                         });
                                                         let c_slider = g_ui.add(egui::Slider::new(&mut c, 0.0..=100.0).step_by(1.0).show_value(false));
                                                         let c_drag = g_ui.add(
@@ -922,7 +1013,7 @@ impl eframe::App for ChromaApp {
 
                                                         // --- Magenta ---
                                                         g_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                            ui.label(RichText::new(p_t.magenta).size(12.0));
+                                                            ui.label(RichText::new(p_t.magenta).size(12.0).color(theme.text_secondary));
                                                         });
                                                         let m_slider = g_ui.add(egui::Slider::new(&mut m, 0.0..=100.0).step_by(1.0).show_value(false));
                                                         let m_drag = g_ui.add(
@@ -940,7 +1031,7 @@ impl eframe::App for ChromaApp {
 
                                                         // --- Yellow ---
                                                         g_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                            ui.label(RichText::new(p_t.yellow).size(12.0));
+                                                            ui.label(RichText::new(p_t.yellow).size(12.0).color(theme.text_secondary));
                                                         });
                                                         let y_slider = g_ui.add(egui::Slider::new(&mut y, 0.0..=100.0).step_by(1.0).show_value(false));
                                                         let y_drag = g_ui.add(
@@ -958,7 +1049,7 @@ impl eframe::App for ChromaApp {
 
                                                         // --- Black ---
                                                         g_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                            ui.label(RichText::new(p_t.black).size(12.0));
+                                                            ui.label(RichText::new(p_t.black).size(12.0).color(theme.text_secondary));
                                                         });
                                                         let k_slider = g_ui.add(egui::Slider::new(&mut k, 0.0..=100.0).step_by(1.0).show_value(false));
                                                         let k_drag = g_ui.add(
@@ -989,7 +1080,7 @@ impl eframe::App for ChromaApp {
                                 // 基本颜色阵列
                                 p_ui.horizontal(|p_ui| {
                                     p_ui.add_space(10.0);
-                                    p_ui.label(RichText::new(p_t.basic_colors).strong().size(12.5).color(Color32::from_rgb(60, 65, 75)));
+                                    p_ui.label(RichText::new(p_t.basic_colors).strong().size(12.5).color(theme.text_primary));
                                 });
 
                                 p_ui.add_space(4.0);
@@ -1047,9 +1138,9 @@ impl eframe::App for ChromaApp {
 
                                     p_ui.add_space(10.0);
 
-                                    let cancel_btn = egui::Button::new(RichText::new(p_t.cancel_btn).size(13.0).color(Color32::from_rgb(30, 30, 35)))
-                                        .fill(Color32::from_rgb(243, 243, 243))
-                                        .stroke(Stroke::new(1.0, Color32::from_rgb(215, 215, 215)))
+                                    let cancel_btn = egui::Button::new(RichText::new(p_t.cancel_btn).size(13.0).color(theme.text_primary))
+                                        .fill(theme.btn_bg)
+                                        .stroke(Stroke::new(1.0, theme.btn_border))
                                         .corner_radius(CornerRadius::same(5))
                                         .min_size(Vec2::new(240.0, 32.0));
 
@@ -1081,18 +1172,18 @@ impl eframe::App for ChromaApp {
 }
 
 impl ChromaApp {
-    fn render_editable_card(&mut self, ui: &mut egui::Ui, title: &str, bound_text: &mut String) -> bool {
+    fn render_editable_card(&mut self, ui: &mut egui::Ui, title: &str, bound_text: &mut String, theme: ThemeColors) -> bool {
         let card_width = 335.0;
         let card_height = 42.0;
         let mut changed = false;
 
         let (rect, _) = ui.allocate_exact_size(Vec2::new(card_width, card_height), egui::Sense::hover());
 
-        ui.painter().rect_filled(rect, CornerRadius::same(6), Color32::WHITE);
+        ui.painter().rect_filled(rect, CornerRadius::same(6), theme.card_bg);
         ui.painter().rect_stroke(
             rect,
             CornerRadius::same(6),
-            Stroke::new(1.0, Color32::from_rgb(225, 230, 238)),
+            Stroke::new(1.0, theme.card_border),
             StrokeKind::Outside,
         );
 
@@ -1101,7 +1192,7 @@ impl ChromaApp {
             ui.add_space(10.0);
             ui.label(
                 RichText::new(title)
-                    .color(Color32::from_rgb(110, 115, 125))
+                    .color(theme.text_secondary)
                     .size(11.5)
                     .strong(),
             );
@@ -1111,6 +1202,7 @@ impl ChromaApp {
             let res = ui.add(
                 egui::TextEdit::singleline(bound_text)
                     .font(egui::FontId::monospace(13.0))
+                    .text_color(theme.text_primary)
                     .frame(egui::Frame::NONE)
                     .desired_width(205.0),
             );
@@ -1132,16 +1224,16 @@ impl ChromaApp {
 
                 let painter = ui.painter();
                 let icon_color = if btn_resp.hovered() {
-                    Color32::from_rgb(0, 102, 204)
+                    Color32::from_rgb(0, 120, 240)
                 } else {
-                    Color32::from_rgb(140, 145, 155)
+                    theme.text_secondary
                 };
 
                 let back_doc = Rect::from_min_size(btn_rect.min + Vec2::new(6.0, 4.0), Vec2::new(10.0, 12.0));
                 painter.rect_stroke(back_doc, CornerRadius::same(2), Stroke::new(1.2, icon_color), StrokeKind::Outside);
 
                 let front_doc = Rect::from_min_size(btn_rect.min + Vec2::new(3.0, 7.0), Vec2::new(10.0, 12.0));
-                painter.rect_filled(front_doc, CornerRadius::same(2), Color32::WHITE);
+                painter.rect_filled(front_doc, CornerRadius::same(2), theme.card_bg);
                 painter.rect_stroke(front_doc, CornerRadius::same(2), Stroke::new(1.2, icon_color), StrokeKind::Outside);
 
                 if btn_resp.clicked() {

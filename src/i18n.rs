@@ -16,6 +16,10 @@ pub struct Strings {
     pub copied: &'static str,
     pub lang_btn: &'static str,
 
+    // 主题
+    pub theme_light: &'static str,
+    pub theme_dark: &'static str,
+
     // RGB
     pub red: &'static str,
     pub green: &'static str,
@@ -48,6 +52,9 @@ pub fn get_text(lang: Language) -> Strings {
             copied: "已复制到剪贴板！",
             lang_btn: "English",
 
+            theme_light: "☀️ 浅色",
+            theme_dark: "🌙 深色",
+
             red: "红:",
             green: "绿:",
             blue: "蓝:",
@@ -73,6 +80,9 @@ pub fn get_text(lang: Language) -> Strings {
             cancel_btn: "Cancel",
             copied: "Copied to clipboard!",
             lang_btn: "中文",
+
+            theme_light: "☀️ Light",
+            theme_dark: "🌙 Dark",
 
             red: "Red:",
             green: "Green:",
