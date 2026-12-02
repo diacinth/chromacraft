@@ -42,7 +42,7 @@ pub struct ChromaApp {
     pub main_window_rect: Option<Rect>,
     pub main_minimized: bool,
 
-    // CMYK 独立状态缓存（防止互相联动干扰）
+    // CMYK 独立状态缓存
     pub cmyk_cache: (f32, f32, f32, f32),
 
     pub toast_msg: Option<(String, std::time::Instant)>,
@@ -59,7 +59,7 @@ impl Default for ChromaApp {
         history.push_back(ColorModel::new(155, 81, 224));
 
         let mut app = Self {
-            mode: AppMode::Picking,
+            mode: AppMode::Picking, // 启动即进入吸管状态，跟随鼠标
             initial_launch: true,
             current_color: initial,
             temp_palette_color: initial,
@@ -111,26 +111,25 @@ impl eframe::App for ChromaApp {
         let t = get_text(self.lang);
 
         ctx.set_visuals(egui::Visuals::light());
-
-        // 监听主窗口最小化状态
         self.main_minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
 
         match self.mode {
             AppMode::Picking => {
                 ctx.request_repaint();
 
-                // 取消取色
-                if ScreenTracker::is_escape_pressed() {
+                // 取消取色 (ESC 键)
+                let egui_esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                if ScreenTracker::is_escape_pressed() || egui_esc {
                     if self.initial_launch {
                         ctx.send_viewport_cmd(ViewportCommand::Close);
                         return;
-                    } else {
-                        self.mode = AppMode::Detail;
-                        ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(430.0, 420.0)));
-                        return;
                     }
+                    self.mode = AppMode::Detail;
+                    ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(430.0, 420.0)));
+                    return;
                 }
 
+                // 全平台原汁原味：物理微型窗口跟随鼠标
                 let (mouse_x, mouse_y, color) = ScreenTracker::get_cursor_pixel();
                 self.current_color = color;
 
@@ -171,7 +170,9 @@ impl eframe::App for ChromaApp {
                     );
                 });
 
-                if ScreenTracker::is_left_clicked() {
+                // 鼠标左键点击确认采色
+                let egui_clicked = ui.input(|i| i.pointer.primary_clicked() || i.pointer.any_click());
+                if ScreenTracker::is_left_clicked() || egui_clicked {
                     self.set_color(color);
                     self.initial_launch = false;
                     self.mode = AppMode::Detail;
@@ -180,6 +181,7 @@ impl eframe::App for ChromaApp {
             }
 
             AppMode::Detail => {
+                ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(430.0, 420.0)));
                 self.main_window_rect = ctx.input(|i| i.viewport().outer_rect);
 
                 let painter = ui.painter().clone();
@@ -206,7 +208,7 @@ impl eframe::App for ChromaApp {
                     title_ui.horizontal_centered(|ui| {
                         ui.add_space(10.0);
                         
-                        // 经典精致动态小圆点（高精度抗锯齿描边）
+                        // 精致动态小圆点
                         let (icon_rect, _) = ui.allocate_exact_size(Vec2::new(14.0, 14.0), egui::Sense::hover());
                         ui.painter().circle_filled(icon_rect.center(), 7.0, self.current_color.to_color32());
                         ui.painter().circle_stroke(icon_rect.center(), 7.0, Stroke::new(1.0, Color32::from_black_alpha(25)));
@@ -214,7 +216,7 @@ impl eframe::App for ChromaApp {
                         ui.add_space(6.0);
                         ui.label(RichText::new(t.app_name).strong().size(12.5).color(Color32::from_rgb(45, 50, 60)));
 
-                        // 右侧只放【最小化】和【关闭】按钮
+                        // 右侧最小化和关闭按钮
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             // 关闭按钮 ✕
                             let (close_rect, close_resp) = ui.allocate_exact_size(Vec2::new(38.0, 28.0), egui::Sense::click());
@@ -259,7 +261,7 @@ impl eframe::App for ChromaApp {
 
                     ui.add_space(4.0);
 
-                    // ================= 操作按钮栏 =================
+                    // ================= 操作按钮栏（保留完整的原生 Emoji） =================
                     ui.horizontal(|ui| {
                         ui.add_space(12.0);
 
@@ -275,6 +277,7 @@ impl eframe::App for ChromaApp {
 
                         if ui.add(pick_btn).clicked() {
                             self.mode = AppMode::Picking;
+                            ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(130.0, 40.0)));
                         }
 
                         let palette_btn = egui::Button::new(RichText::new(t.palette_btn).size(13.0))
@@ -287,7 +290,7 @@ impl eframe::App for ChromaApp {
                             .stroke(Stroke::new(1.0, Color32::from_rgb(215, 222, 232)));
 
                         if ui.add(palette_btn).clicked() {
-                            self.show_palette_window = !self.show_palette_window;
+                            self.show_palette_window = self.show_palette_window == false;
                             if self.show_palette_window {
                                 self.temp_palette_color = self.current_color;
                                 self.cmyk_cache = self.current_color.to_cmyk();
@@ -411,7 +414,7 @@ impl eframe::App for ChromaApp {
                         });
                     });
 
-                    // Toast
+                    // Toast 提示
                     if let Some((ref msg, time)) = self.toast_msg {
                         if time.elapsed().as_secs_f32() < 2.0 {
                             ui.add_space(6.0);
@@ -430,8 +433,8 @@ impl eframe::App for ChromaApp {
                     }
                 });
 
-                // ================= 调色板视口（自定义 Fluent 标题栏 + 动态小圆点） =================
-                if self.show_palette_window && !self.main_minimized {
+                // ================= 调色板视口 =================
+                if self.show_palette_window && self.main_minimized == false {
                     let palette_viewport_id = ViewportId::from_hash_of("chroma_palette_window");
 
                     let default_pos = if let Some(m_rect) = self.main_window_rect {
@@ -447,7 +450,7 @@ impl eframe::App for ChromaApp {
                         .with_resizable(false)
                         .with_maximize_button(false)
                         .with_minimize_button(false)
-                        .with_decorations(false) // 禁用 Windows 系统边框，使用 Fluent 自定义标题栏
+                        .with_decorations(false)
                         .with_always_on_top();
 
                     let mut apply_color = false;
@@ -492,7 +495,7 @@ impl eframe::App for ChromaApp {
                                 title_ui.horizontal_centered(|ui| {
                                     ui.add_space(10.0);
 
-                                    // 核心：动态小圆点，直接绑定当前正在调节的颜色 temp_c！
+                                    // 动态小圆点，直接绑定当前正在调节的颜色 temp_c！
                                     let (dot_rect, _) = ui.allocate_exact_size(Vec2::new(14.0, 14.0), egui::Sense::hover());
                                     ui.painter().circle_filled(dot_rect.center(), 7.0, temp_c.to_color32());
                                     ui.painter().circle_stroke(

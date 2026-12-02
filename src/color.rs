@@ -38,7 +38,7 @@ impl ColorModel {
     pub fn from_rgb_str(s: &str) -> Option<Self> {
         let clean = s.trim().to_lowercase();
         let stripped = clean.strip_prefix("rgb(")?.strip_suffix(')')?;
-        let parts: Vec<&str> = stripped.split(',').map(|p| p.trim()).collect();
+        let parts: Vec<&str> = stripped.split(',').map(str::trim).collect();
         if parts.len() != 3 {
             return None;
         }
@@ -120,7 +120,7 @@ impl ColorModel {
     pub fn from_hsl_str(s: &str) -> Option<Self> {
         let clean = s.trim().to_lowercase();
         let stripped = clean.strip_prefix("hsl(")?.strip_suffix(')')?;
-        let parts: Vec<&str> = stripped.split(',').map(|p| p.trim()).collect();
+        let parts: Vec<&str> = stripped.split(',').map(str::trim).collect();
         if parts.len() != 3 {
             return None;
         }
@@ -195,7 +195,7 @@ impl ColorModel {
     pub fn from_hsv_str(s: &str) -> Option<Self> {
         let clean = s.trim().to_lowercase();
         let stripped = clean.strip_prefix("hsv(")?.strip_suffix(')')?;
-        let parts: Vec<&str> = stripped.split(',').map(|p| p.trim()).collect();
+        let parts: Vec<&str> = stripped.split(',').map(str::trim).collect();
         if parts.len() != 3 {
             return None;
         }
@@ -248,7 +248,7 @@ impl ColorModel {
     pub fn from_cmyk_str(s: &str) -> Option<Self> {
         let clean = s.trim().to_lowercase();
         let stripped = clean.strip_prefix("cmyk(")?.strip_suffix(')')?;
-        let parts: Vec<&str> = stripped.split(',').map(|p| p.trim()).collect();
+        let parts: Vec<&str> = stripped.split(',').map(str::trim).collect();
         if parts.len() != 4 {
             return None;
         }
@@ -273,7 +273,7 @@ pub struct SwatchMeta {
     pub name_en: &'static str,
 }
 
-pub const BASIC_SWATCHES_META: &[SwatchMeta] = &[
+pub const BASIC_SWATCHES_META: [SwatchMeta; 40] = [
     SwatchMeta { rgb: (242, 142, 142), name_zh: "浅珊瑚红", name_en: "Light Coral" },
     SwatchMeta { rgb: (235, 87, 87),   name_zh: "番茄红",   name_en: "Tomato Red" },
     SwatchMeta { rgb: (142, 68, 68),   name_zh: "暗深红",   name_en: "Dark Crimson" },

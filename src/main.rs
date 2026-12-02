@@ -1,4 +1,5 @@
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+// 仅在 Windows release 模式下禁用控制台黑窗口
+#![cfg_attr(all(not(debug_assertions), target_os = "windows"), windows_subsystem = "windows")]
 
 mod app;
 mod color;
@@ -10,7 +11,7 @@ use app::ChromaApp;
 use eframe::egui::{IconData, Vec2, ViewportBuilder};
 use std::sync::Arc;
 
-// 从 assets/icon.ico 读取并解析为窗口原生 RGBA 图标
+// 解析并加载图标（支持 ICO 与内置矢量图回退）
 fn load_custom_icon() -> Option<Arc<IconData>> {
     let icon_bytes = include_bytes!("../assets/icon.ico");
     let image = image::load_from_memory(icon_bytes).ok()?.to_rgba8();
@@ -23,7 +24,7 @@ fn load_custom_icon() -> Option<Arc<IconData>> {
 }
 
 fn main() -> Result<(), eframe::Error> {
-    // 优先使用 assets/icon.ico，解析失败则回退至旧的 icon 模块生成
+    // 优先使用 assets/icon.ico，解析失败则回退至内置 icon 模块生成
     let icon_data = load_custom_icon().unwrap_or_else(|| Arc::new(icon::generate_app_icon()));
 
     let options = eframe::NativeOptions {
