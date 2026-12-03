@@ -1,9 +1,12 @@
-#[derive(Clone, Copy, PartialEq)]
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum Language {
     Zh,
     En,
 }
 
+#[allow(dead_code)]
 pub struct Strings {
     pub app_name: &'static str,
     pub pick_btn: &'static str,
@@ -19,6 +22,11 @@ pub struct Strings {
     // 主题
     pub theme_light: &'static str,
     pub theme_dark: &'static str,
+
+    // 托盘与热键
+    pub tray_show: &'static str,
+    pub tray_pick: &'static str,
+    pub tray_quit: &'static str,
 
     // RGB
     pub red: &'static str,
@@ -55,6 +63,10 @@ pub fn get_text(lang: Language) -> Strings {
             theme_light: "☀️ 浅色",
             theme_dark: "🌙 深色",
 
+            tray_show: "显示主界面",
+            tray_pick: "快捷取色 (Win+Shift+C)",
+            tray_quit: "退出程序",
+
             red: "红:",
             green: "绿:",
             blue: "蓝:",
@@ -83,6 +95,10 @@ pub fn get_text(lang: Language) -> Strings {
 
             theme_light: "☀️ Light",
             theme_dark: "🌙 Dark",
+
+            tray_show: "Show Window",
+            tray_pick: "Quick Pick (Win+Shift+C)",
+            tray_quit: "Quit",
 
             red: "Red:",
             green: "Green:",

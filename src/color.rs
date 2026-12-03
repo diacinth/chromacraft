@@ -1,6 +1,7 @@
 use eframe::egui::Color32;
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ColorModel {
     pub r: u8,
     pub g: u8,

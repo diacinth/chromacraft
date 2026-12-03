@@ -1,203 +1,304 @@
 use crate::color::ColorModel;
 
+#[cfg(target_os = "linux")]
+use x11rb::connection::Connection;
+#[cfg(target_os = "linux")]
+use x11rb::protocol::xproto::{ConnectionExt, ImageFormat};
+
 pub struct ScreenTracker;
 
-// =========================================================================
-// 1. Windows 实现 (Win32 原生 GDI)
-// =========================================================================
-#[cfg(target_os = "windows")]
-mod platform_impl {
-    use super::ColorModel;
-    use windows_sys::Win32::Foundation::POINT;
-    use windows_sys::Win32::Graphics::Gdi::{GetDC, GetPixel, ReleaseDC};
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE, VK_LBUTTON};
-    use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
-
+impl ScreenTracker {
+    #[allow(dead_code)]
     pub fn get_cursor_pixel() -> (i32, i32, ColorModel) {
+        let (x, y, matrix) = Self::get_cursor_pixel_matrix(0);
+        (x, y, matrix[0][0])
+    }
+
+    /// 快速获取当前鼠标屏幕坐标（跨平台）
+    pub fn get_cursor_pos() -> (i32, i32) {
+        #[cfg(target_os = "windows")]
         unsafe {
-            let mut pt: POINT = std::mem::zeroed();
+            use windows_sys::Win32::Foundation::POINT;
+            use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
+
+            let mut pt = POINT { x: 0, y: 0 };
             GetCursorPos(&mut pt);
-            let hdc = GetDC(std::ptr::null_mut());
-            let color_ref = GetPixel(hdc, pt.x, pt.y);
-            ReleaseDC(std::ptr::null_mut(), hdc);
-
-            let r = (color_ref & 0x000000ff) as u8;
-            let g = ((color_ref & 0x0000ff00) >> 8) as u8;
-            let b = ((color_ref & 0x00ff0000) >> 16) as u8;
-
-            (pt.x, pt.y, ColorModel::new(r, g, b))
+            (pt.x, pt.y)
         }
-    }
 
-    pub fn is_left_clicked() -> bool {
-        unsafe { (GetAsyncKeyState(VK_LBUTTON as i32) as u16 & 0x8000) != 0 }
-    }
+        #[cfg(target_os = "macos")]
+        {
+            use core_graphics::event::{CGEvent, CGEventSource, CGEventSourceStateID};
+            let dummy = CGEventSource::new(CGEventSourceStateID::CombinedSessionState).ok();
+            let event = CGEvent::new(dummy.as_ref().unwrap());
+            let loc = event.map(|e| e.location()).unwrap_or(core_graphics::display::CGPoint::new(0.0, 0.0));
+            (loc.x as i32, loc.y as i32)
+        }
 
-    pub fn is_escape_pressed() -> bool {
-        unsafe { (GetAsyncKeyState(VK_ESCAPE as i32) as u16 & 0x8000) != 0 }
-    }
-}
-
-// =========================================================================
-// 2. macOS 实现 (CoreGraphics 原生)
-// =========================================================================
-#[cfg(target_os = "macos")]
-mod platform_impl {
-    use super::ColorModel;
-    use core_graphics::display::{
-        kCGEventSourceStateCombinedSessionState, CGDisplay, CGEventCreate, CGEventGetLocation,
-        CGEventSourceButtonState, CGEventSourceKeyState, CGPoint, CGRect, CGSize,
-    };
-
-    pub fn get_cursor_pixel() -> (i32, i32, ColorModel) {
-        unsafe {
-            let event = CGEventCreate(std::ptr::null_mut());
-            if event.is_null() {
-                return (0, 0, ColorModel::new(0, 0, 0));
-            }
-            let point = CGEventGetLocation(event);
-            core_foundation::base::CFRelease(event as *const _);
-
-            let x = point.x as i32;
-            let y = point.y as i32;
-
-            let rect = CGRect::new(&CGPoint::new(point.x, point.y), &CGSize::new(1.0, 1.0));
-            let display_id = CGDisplay::main().id;
-            if let Some(image) = CGDisplay::screenshot(rect, display_id) {
-                let data = image.data();
-                let bytes = data.bytes();
-                if bytes.len() >= 4 {
-                    return (x, y, ColorModel::new(bytes[2], bytes[1], bytes[0]));
+        #[cfg(target_os = "linux")]
+        {
+            if let Ok((conn, screen_num)) = x11rb::connect(None) {
+                let screen = &conn.setup().roots[screen_num];
+                if let Ok(cookie) = conn.query_pointer(screen.root) {
+                    if let Ok(reply) = cookie.reply() {
+                        return (reply.root_x as i32, reply.root_y as i32);
+                    }
                 }
             }
-
-            (x, y, ColorModel::new(0, 0, 0))
+            (0, 0)
         }
+
+        #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+        (0, 0)
     }
 
-    pub fn is_left_clicked() -> bool {
-        unsafe { CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, 0) }
-    }
+    /// 高性能局部屏幕像素抓取
+    pub fn get_cursor_pixel_matrix(radius: i32) -> (i32, i32, Vec<Vec<ColorModel>>) {
+        let size = (radius * 2 + 1) as usize;
+        let mut matrix = vec![vec![ColorModel::new(0, 0, 0); size]; size];
 
-    pub fn is_escape_pressed() -> bool {
-        unsafe { CGEventSourceKeyState(kCGEventSourceStateCombinedSessionState, 0x35) }
-    }
-}
+        #[cfg(target_os = "windows")]
+        unsafe {
+            use windows_sys::Win32::Foundation::POINT;
+            use windows_sys::Win32::Graphics::Gdi::{
+                BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject,
+                GetDIBits, GetDC, ReleaseDC, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
+                SRCCOPY,
+            };
+            use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
-// =========================================================================
-// 3. Linux 实现 (保持常驻 X11 连接，杜绝每秒数百次握手阻塞)
-// =========================================================================
-#[cfg(target_os = "linux")]
-mod platform_impl {
-    use super::ColorModel;
-    use std::cell::RefCell;
-    use x11rb::connection::Connection;
-    use x11rb::protocol::xproto::{ConnectionExt, ImageFormat};
-    use x11rb::rust_connection::RustConnection;
+            let mut point = POINT { x: 0, y: 0 };
+            GetCursorPos(&mut point);
+            let (cx, cy) = (point.x, point.y);
 
-    struct X11State {
-        conn: RustConnection,
-        screen_num: usize,
-    }
+            let screen_dc = GetDC(std::ptr::null_mut());
+            if !screen_dc.is_null() {
+                let mem_dc = CreateCompatibleDC(screen_dc);
+                let mem_bitmap = CreateCompatibleBitmap(screen_dc, size as i32, size as i32);
 
-    thread_local! {
-        static X11_CACHE: RefCell<Option<X11State>> = RefCell::new({
-            x11rb::connect(None).ok().map(|(conn, screen_num)| X11State { conn, screen_num })
-        });
-    }
+                if !mem_dc.is_null() && !mem_bitmap.is_null() {
+                    let old_bitmap = windows_sys::Win32::Graphics::Gdi::SelectObject(mem_dc, mem_bitmap);
 
-    pub fn get_cursor_pixel() -> (i32, i32, ColorModel) {
-        X11_CACHE.with(|cache| {
-            if let Some(ref state) = *cache.borrow() {
-                let screen = &state.conn.setup().roots[state.screen_num];
-                let root = screen.root;
+                    BitBlt(
+                        mem_dc,
+                        0,
+                        0,
+                        size as i32,
+                        size as i32,
+                        screen_dc,
+                        cx - radius,
+                        cy - radius,
+                        SRCCOPY,
+                    );
 
-                if let Ok(cookie) = state.conn.query_pointer(root) {
+                    let mut bmi = BITMAPINFO {
+                        bmiHeader: BITMAPINFOHEADER {
+                            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                            biWidth: size as i32,
+                            biHeight: -(size as i32),
+                            biPlanes: 1,
+                            biBitCount: 32,
+                            biCompression: BI_RGB,
+                            biSizeImage: 0,
+                            biXPelsPerMeter: 0,
+                            biYPelsPerMeter: 0,
+                            biClrUsed: 0,
+                            biClrImportant: 0,
+                        },
+                        bmiColors: [windows_sys::Win32::Graphics::Gdi::RGBQUAD {
+                            rgbBlue: 0,
+                            rgbGreen: 0,
+                            rgbRed: 0,
+                            rgbReserved: 0,
+                        }],
+                    };
+
+                    let mut buf = vec![0u8; size * size * 4];
+                    GetDIBits(
+                        mem_dc,
+                        mem_bitmap,
+                        0,
+                        size as u32,
+                        buf.as_mut_ptr() as _,
+                        &mut bmi,
+                        DIB_RGB_COLORS,
+                    );
+
+                    for row in 0..size {
+                        for col in 0..size {
+                            let idx = (row * size + col) * 4;
+                            if idx + 2 < buf.len() {
+                                let b = buf[idx];
+                                let g = buf[idx + 1];
+                                let r = buf[idx + 2];
+                                matrix[row][col] = ColorModel::new(r, g, b);
+                            }
+                        }
+                    }
+
+                    windows_sys::Win32::Graphics::Gdi::SelectObject(mem_dc, old_bitmap);
+                    DeleteObject(mem_bitmap);
+                    DeleteDC(mem_dc);
+                }
+                ReleaseDC(std::ptr::null_mut(), screen_dc);
+            }
+
+            return (cx, cy, matrix);
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            use core_graphics::display::{CGPoint, CGRect, CGSize, CGDisplay};
+            use core_graphics::event::{CGEvent, CGEventSource, CGEventSourceStateID};
+
+            let dummy = CGEventSource::new(CGEventSourceStateID::CombinedSessionState).ok();
+            let event = CGEvent::new(dummy.as_ref().unwrap());
+            let loc = event.map(|e| e.location()).unwrap_or(CGPoint::new(0.0, 0.0));
+            let (cx, cy) = (loc.x as i32, loc.y as i32);
+
+            let side = size as f64;
+            let rect = CGRect::new(
+                &CGPoint::new((cx - radius) as f64, (cy - radius) as f64),
+                &CGSize::new(side, side),
+            );
+
+            if let Some(image) = CGDisplay::screenshot(rect, 0, 0, 0) {
+                let data = image.data();
+                let bytes = data.bytes();
+                let bytes_per_row = image.bytes_per_row();
+                let bytes_per_pixel = (image.bits_per_pixel() / 8) as usize;
+
+                for row in 0..size {
+                    for col in 0..size {
+                        let offset = row * bytes_per_row + col * bytes_per_pixel;
+                        if offset + 2 < bytes.len() {
+                            matrix[row][col] = ColorModel::new(bytes[offset + 2], bytes[offset + 1], bytes[offset]);
+                        }
+                    }
+                }
+            }
+            return (cx, cy, matrix);
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            if let Ok((conn, screen_num)) = x11rb::connect(None) {
+                let screen = &conn.setup().roots[screen_num];
+                if let Ok(cookie) = conn.query_pointer(screen.root) {
                     if let Ok(reply) = cookie.reply() {
-                        let x = reply.root_x as i32;
-                        let y = reply.root_y as i32;
+                        let cx = reply.root_x as i32;
+                        let cy = reply.root_y as i32;
 
-                        if let Ok(img_cookie) = state.conn.get_image(
+                        let capture_x = (cx - radius).max(0) as i16;
+                        let capture_y = (cy - radius).max(0) as i16;
+                        let w = size as u16;
+                        let h = size as u16;
+
+                        // 从 Root Window 抓取局部像素矩形
+                        if let Ok(img_cookie) = conn.get_image(
                             ImageFormat::Z_PIXMAP,
-                            root,
-                            reply.root_x,
-                            reply.root_y,
-                            1,
-                            1,
+                            screen.root,
+                            capture_x,
+                            capture_y,
+                            w,
+                            h,
                             !0,
                         ) {
                             if let Ok(img_reply) = img_cookie.reply() {
                                 let data = &img_reply.data;
-                                if data.len() >= 3 {
-                                    let b = data[0];
-                                    let g = data[1];
-                                    let r = data[2];
-                                    return (x, y, ColorModel::new(r, g, b));
+                                // X11 ZPixmap 32 位通常为 BGRA / BGR0 排布
+                                for row in 0..size {
+                                    for col in 0..size {
+                                        let idx = (row * size + col) * 4;
+                                        if idx + 2 < data.len() {
+                                            let b = data[idx];
+                                            let g = data[idx + 1];
+                                            let r = data[idx + 2];
+                                            matrix[row][col] = ColorModel::new(r, g, b);
+                                        }
+                                    }
                                 }
                             }
                         }
-                        return (x, y, ColorModel::new(0, 0, 0));
+                        return (cx, cy, matrix);
                     }
                 }
             }
-            (0, 0, ColorModel::new(0, 0, 0))
-        })
+            return (0, 0, matrix);
+        }
+
+        #[allow(unreachable_code)]
+        (0, 0, matrix)
     }
 
+    /// 检测鼠标左键是否处于按下状态
     pub fn is_left_clicked() -> bool {
-        X11_CACHE.with(|cache| {
-            if let Some(ref state) = *cache.borrow() {
-                let screen = &state.conn.setup().roots[state.screen_num];
-                if let Ok(cookie) = state.conn.query_pointer(screen.root) {
+        #[cfg(target_os = "windows")]
+        unsafe {
+            use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+            (GetAsyncKeyState(VK_LBUTTON as i32) as i16) < 0
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            use core_graphics::event::{CGEventSource, CGEventSourceButtonState, CGEventSourceStateID, CGMouseButton};
+            let source = CGEventSource::new(CGEventSourceStateID::CombinedSessionState).ok();
+            if let Some(_) = source {
+                CGEventSourceButtonState(CGEventSourceStateID::CombinedSessionState, CGMouseButton::Left)
+            } else {
+                false
+            }
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            if let Ok((conn, screen_num)) = x11rb::connect(None) {
+                let screen = &conn.setup().roots[screen_num];
+                if let Ok(cookie) = conn.query_pointer(screen.root) {
                     if let Ok(reply) = cookie.reply() {
-                        return (reply.mask.bits() & 0x100) != 0;
+                        // X11 mask: Button1Mask 为 (1 << 8)，表示鼠标左键被按下
+                        return (reply.mask.bits() & (1 << 8)) != 0;
                     }
                 }
             }
             false
-        })
+        }
+
+        #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+        false
     }
 
+    /// 检测键盘 ESC 是否按下
     pub fn is_escape_pressed() -> bool {
-        X11_CACHE.with(|cache| {
-            if let Some(ref state) = *cache.borrow() {
-                if let Ok(cookie) = state.conn.query_keymap() {
-                    if let Ok(keymap) = cookie.reply() {
-                        let byte_idx = 9 / 8;
-                        let bit_idx = 9 % 8;
-                        return (keymap.keys[byte_idx] & (1 << bit_idx)) != 0;
+        #[cfg(target_os = "windows")]
+        unsafe {
+            use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE};
+            (GetAsyncKeyState(VK_ESCAPE as i32) as i16) < 0
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            use core_graphics::event::{CGEventSourceKeyState, CGEventSourceStateID};
+            CGEventSourceKeyState(CGEventSourceStateID::CombinedSessionState, 53)
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            if let Ok((conn, _)) = x11rb::connect(None) {
+                if let Ok(cookie) = conn.query_keymap() {
+                    if let Ok(reply) = cookie.reply() {
+                        // X11 标准 Escape 键对应的 KeyCode 通常是 9
+                        // keymap 中第 9 位位于 keys[1] 的最低位 (9 / 8 = 1, 9 % 8 = 1)
+                        let byte_index = 9 / 8;
+                        let bit_index = 9 % 8;
+                        return (reply.keys[byte_index] & (1 << bit_index)) != 0;
                     }
                 }
             }
             false
-        })
-    }
-}
+        }
 
-// =========================================================================
-// 4. 未知平台兜底
-// =========================================================================
-#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
-mod platform_impl {
-    use super::ColorModel;
-    pub fn get_cursor_pixel() -> (i32, i32, ColorModel) { (0, 0, ColorModel::new(0, 0, 0)) }
-    pub fn is_left_clicked() -> bool { false }
-    pub fn is_escape_pressed() -> bool { false }
-}
-
-impl ScreenTracker {
-    #[inline]
-    pub fn get_cursor_pixel() -> (i32, i32, ColorModel) {
-        platform_impl::get_cursor_pixel()
-    }
-
-    #[inline]
-    pub fn is_left_clicked() -> bool {
-        platform_impl::is_left_clicked()
-    }
-
-    #[inline]
-    pub fn is_escape_pressed() -> bool {
-        platform_impl::is_escape_pressed()
+        #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+        false
     }
 }
