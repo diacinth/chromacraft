@@ -5,6 +5,19 @@ use x11rb::connection::Connection;
 #[cfg(target_os = "linux")]
 use x11rb::protocol::xproto::{ConnectionExt, ImageFormat};
 
+#[cfg(target_os = "macos")]
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    fn CGEventSourceButtonState(
+        state_id: core_graphics::event_source::CGEventSourceStateID,
+        button: core_graphics::event::CGMouseButton,
+    ) -> bool;
+    fn CGEventSourceKeyState(
+        state_id: core_graphics::event_source::CGEventSourceStateID,
+        key: core_graphics::event::CGKeyCode,
+    ) -> bool;
+}
+
 pub struct ScreenTracker;
 
 impl ScreenTracker {
@@ -28,10 +41,15 @@ impl ScreenTracker {
 
         #[cfg(target_os = "macos")]
         {
-            use core_graphics::event::{CGEvent, CGEventSource, CGEventSourceStateID};
-            let dummy = CGEventSource::new(CGEventSourceStateID::CombinedSessionState).ok();
-            let event = CGEvent::new(dummy.as_ref().unwrap());
-            let loc = event.map(|e| e.location()).unwrap_or(core_graphics::display::CGPoint::new(0.0, 0.0));
+            use core_graphics::event::CGEvent;
+            use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
+
+            let event = CGEventSource::new(CGEventSourceStateID::CombinedSessionState)
+                .ok()
+                .and_then(|source| CGEvent::new(source).ok());
+            let loc = event
+                .map(|e| e.location())
+                .unwrap_or(core_graphics::display::CGPoint::new(0.0, 0.0));
             (loc.x as i32, loc.y as i32)
         }
 
@@ -148,12 +166,16 @@ impl ScreenTracker {
 
         #[cfg(target_os = "macos")]
         {
-            use core_graphics::display::{CGPoint, CGRect, CGSize, CGDisplay};
-            use core_graphics::event::{CGEvent, CGEventSource, CGEventSourceStateID};
+            use core_graphics::display::{CGDisplay, CGPoint, CGRect, CGSize};
+            use core_graphics::event::CGEvent;
+            use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 
-            let dummy = CGEventSource::new(CGEventSourceStateID::CombinedSessionState).ok();
-            let event = CGEvent::new(dummy.as_ref().unwrap());
-            let loc = event.map(|e| e.location()).unwrap_or(CGPoint::new(0.0, 0.0));
+            let event = CGEventSource::new(CGEventSourceStateID::CombinedSessionState)
+                .ok()
+                .and_then(|source| CGEvent::new(source).ok());
+            let loc = event
+                .map(|e| e.location())
+                .unwrap_or(CGPoint::new(0.0, 0.0));
             let (cx, cy) = (loc.x as i32, loc.y as i32);
 
             let side = size as f64;
@@ -241,12 +263,14 @@ impl ScreenTracker {
 
         #[cfg(target_os = "macos")]
         {
-            use core_graphics::event::{CGEventSource, CGEventSourceButtonState, CGEventSourceStateID, CGMouseButton};
-            let source = CGEventSource::new(CGEventSourceStateID::CombinedSessionState).ok();
-            if let Some(_) = source {
-                CGEventSourceButtonState(CGEventSourceStateID::CombinedSessionState, CGMouseButton::Left)
-            } else {
-                false
+            use core_graphics::event::CGMouseButton;
+            use core_graphics::event_source::CGEventSourceStateID;
+
+            unsafe {
+                CGEventSourceButtonState(
+                    CGEventSourceStateID::CombinedSessionState,
+                    CGMouseButton::Left,
+                )
             }
         }
 
@@ -278,8 +302,9 @@ impl ScreenTracker {
 
         #[cfg(target_os = "macos")]
         {
-            use core_graphics::event::{CGEventSourceKeyState, CGEventSourceStateID};
-            CGEventSourceKeyState(CGEventSourceStateID::CombinedSessionState, 53)
+            use core_graphics::event_source::CGEventSourceStateID;
+
+            unsafe { CGEventSourceKeyState(CGEventSourceStateID::CombinedSessionState, 53) }
         }
 
         #[cfg(target_os = "linux")]
