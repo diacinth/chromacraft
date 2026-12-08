@@ -1,5 +1,126 @@
 use crate::color::ColorModel;
 
+#[cfg(target_os = "windows")]
+pub mod mouse_hook {
+    use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, Ordering};
+    use std::sync::mpsc::{self, Receiver, Sender};
+    use std::sync::{Mutex, OnceLock};
+    use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CallNextHookEx, DispatchMessageW, GetMessageW, PostThreadMessageW, SetWindowsHookExW,
+        TranslateMessage, UnhookWindowsHookEx, MSG, MSLLHOOKSTRUCT, WH_MOUSE_LL, WM_LBUTTONDOWN,
+        WM_LBUTTONUP, WM_QUIT,
+    };
+
+    // 钩子句柄（钩子线程写入，主线程卸载时读取）
+    static HOOK_HANDLE: AtomicIsize = AtomicIsize::new(0);
+    static HOOK_THREAD_ID: AtomicI32 = AtomicI32::new(0);
+    // 启动中标记：防止重复 spawn 钩子线程
+    static STARTING: AtomicBool = AtomicBool::new(false);
+    // 点击事件通道：钩子线程 -> UI 线程
+    static CLICK_TX: OnceLock<Sender<(i32, i32)>> = OnceLock::new();
+    static CLICK_RX: OnceLock<Mutex<Receiver<(i32, i32)>>> = OnceLock::new();
+    // 左键是否已被钩子吞掉（用于配对吞掉对应的抬起事件）
+    static SWALLOWED_DOWN: AtomicBool = AtomicBool::new(false);
+
+    /// 取色开始时调用：启动专用线程安装 WH_MOUSE_LL 低级鼠标钩子。
+    /// 取色期间左键按下/抬起被拦截（不再穿透到下层窗口），点击坐标经通道回传。
+    /// 幂等：可在取色态每帧调用，已安装/启动中则直接返回。
+    pub fn start() {
+        if HOOK_THREAD_ID.load(Ordering::SeqCst) != 0 {
+            return; // 已在运行
+        }
+        if STARTING.swap(true, Ordering::SeqCst) {
+            return; // 线程启动中，避免重复 spawn
+        }
+        if CLICK_TX.get().is_none() {
+            let (tx, rx) = mpsc::channel();
+            let _ = CLICK_TX.set(tx);
+            let _ = CLICK_RX.set(Mutex::new(rx));
+        }
+        SWALLOWED_DOWN.store(false, Ordering::SeqCst);
+
+        std::thread::spawn(|| unsafe {
+            HOOK_THREAD_ID.store(GetCurrentThreadId() as i32, Ordering::SeqCst);
+            STARTING.store(false, Ordering::SeqCst);
+
+            let hmodule = GetModuleHandleW(std::ptr::null());
+            let hook = SetWindowsHookExW(WH_MOUSE_LL, Some(ll_mouse_proc), hmodule, 0);
+            if hook.is_null() {
+                HOOK_THREAD_ID.store(0, Ordering::SeqCst);
+                return;
+            }
+            HOOK_HANDLE.store(hook as isize, Ordering::SeqCst);
+
+            // 低级钩子依赖本线程的消息循环派发回调
+            let mut msg: MSG = std::mem::zeroed();
+            while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+
+            UnhookWindowsHookEx(hook);
+            HOOK_HANDLE.store(0, Ordering::SeqCst);
+            HOOK_THREAD_ID.store(0, Ordering::SeqCst);
+        });
+    }
+
+    /// 钩子是否已安装就绪（未就绪时取色应回退到轮询判定，避免无法取色）
+    pub fn is_active() -> bool {
+        HOOK_HANDLE.load(Ordering::SeqCst) != 0
+    }
+
+    /// 取色结束（确认/ESC 取消）时调用：通知钩子线程退出消息循环并卸载钩子。
+    pub fn stop() {
+        SWALLOWED_DOWN.store(false, Ordering::SeqCst);
+        // 先清句柄再通知退出：即使线程尚在启动中，也能让 is_active 立即变为 false
+        HOOK_HANDLE.store(0, Ordering::SeqCst);
+        let tid = HOOK_THREAD_ID.swap(0, Ordering::SeqCst);
+        if tid != 0 {
+            unsafe {
+                PostThreadMessageW(tid as u32, WM_QUIT, 0, 0);
+            }
+        }
+        // 排空残留点击，避免下次取色误触发
+        while try_recv_click().is_ok() {}
+    }
+
+    /// UI 线程非阻塞取回被拦截的左键点击坐标
+    pub fn try_recv_click() -> Result<(i32, i32), ()> {
+        CLICK_RX
+            .get()
+            .ok_or(())?
+            .lock()
+            .map_err(|_| ())?
+            .try_recv()
+            .map_err(|_| ())
+    }
+
+    unsafe extern "system" fn ll_mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        if code >= 0 {
+            let info = unsafe { &*(lparam as *const MSLLHOOKSTRUCT) };
+            match wparam as u32 {
+                WM_LBUTTONDOWN => {
+                    SWALLOWED_DOWN.store(true, Ordering::SeqCst);
+                    if let Some(tx) = CLICK_TX.get() {
+                        let _ = tx.send((info.pt.x, info.pt.y));
+                    }
+                    return 1; // 吞掉按下：下层窗口不会收到点击
+                }
+                WM_LBUTTONUP => {
+                    if SWALLOWED_DOWN.swap(false, Ordering::SeqCst) {
+                        return 1; // 吞掉配对的抬起
+                    }
+                }
+                _ => {}
+            }
+        }
+        unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) }
+    }
+}
+
 #[cfg(target_os = "linux")]
 use x11rb::connection::Connection;
 #[cfg(target_os = "linux")]
@@ -253,7 +374,8 @@ impl ScreenTracker {
         (0, 0, matrix)
     }
 
-    /// 检测鼠标左键是否处于按下状态
+    /// 检测鼠标左键是否处于按下状态（Windows 取色已改用低级鼠标钩子拦截，仅其他平台使用）
+    #[cfg_attr(target_os = "windows", allow(dead_code))]
     pub fn is_left_clicked() -> bool {
         #[cfg(target_os = "windows")]
         unsafe {

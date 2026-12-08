@@ -11,6 +11,17 @@ pub fn render_loupe_view(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeCol
     let ctx = ui.ctx().clone();
     ctx.request_repaint();
 
+    // 取色态下确保钩子已安装（幂等）：覆盖首次启动、详情窗取色按钮等
+    // 不经 start_picking_mode 的进入路径；钩子就绪后才开启窗口鼠标穿透
+    #[cfg(target_os = "windows")]
+    {
+        crate::screen::mouse_hook::start();
+        let hook_ready = crate::screen::mouse_hook::is_active();
+        ctx.send_viewport_cmd(ViewportCommand::MousePassthrough(hook_ready));
+    }
+    #[cfg(not(target_os = "windows"))]
+    ctx.send_viewport_cmd(ViewportCommand::MousePassthrough(true));
+
     // 1. ESC 检测
     if check_escape(app, ui, &ctx) {
         return;
@@ -55,6 +66,9 @@ pub fn render_loupe_view(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeCol
 fn check_escape(app: &mut ChromaApp, ui: &mut egui::Ui, ctx: &egui::Context) -> bool {
     let egui_esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
     if ScreenTracker::is_escape_pressed() || egui_esc {
+        #[cfg(target_os = "windows")]
+        crate::screen::mouse_hook::stop();
+        ctx.send_viewport_cmd(ViewportCommand::MousePassthrough(false));
         if app.initial_launch {
             ctx.send_viewport_cmd(ViewportCommand::Visible(false));
             return true;
@@ -137,7 +151,7 @@ fn draw_color_footer(ui: &mut egui::Ui, color: ColorModel, is_dark: bool, theme:
 
 fn check_color_picked(
     app: &mut ChromaApp,
-    ui: &mut egui::Ui,
+    _ui: &mut egui::Ui,
     center_color: ColorModel,
     cursor: (i32, i32),
     screen_size: (f32, f32),
@@ -147,10 +161,38 @@ fn check_color_picked(
         .map(|t| t.elapsed().as_millis() > 200)
         .unwrap_or(true);
 
-    let global_clicked = is_ready && ScreenTracker::is_left_clicked();
-    let egui_clicked = ui.input(|i| i.pointer.primary_clicked() || i.pointer.any_click());
+    // Windows：优先消费钩子拦截的左键点击（不穿透）；钩子未就绪时回退到轮询，保证能取色
+    #[cfg(target_os = "windows")]
+    let clicked = {
+        let hook_click = crate::screen::mouse_hook::try_recv_click().ok();
+        if !is_ready {
+            // 启动保护期内的点击直接丢弃
+            false
+        } else if hook_click.is_some() {
+            true
+        } else if !crate::screen::mouse_hook::is_active() {
+            // 钩子安装中/失败的回退判定（此时未开穿透，行为同旧版）
+            ScreenTracker::is_left_clicked()
+                || _ui.input(|i| i.pointer.primary_clicked() || i.pointer.any_click())
+        } else {
+            false
+        }
+    };
 
-    if global_clicked || egui_clicked {
+    // 其他平台：保留原有全局轮询 + egui 点击判定
+    #[cfg(not(target_os = "windows"))]
+    let clicked = {
+        let global_clicked = is_ready && ScreenTracker::is_left_clicked();
+        let egui_clicked = ui.input(|i| i.pointer.primary_clicked() || i.pointer.any_click());
+        global_clicked || egui_clicked
+    };
+
+    if clicked {
+        #[cfg(target_os = "windows")]
+        {
+            crate::screen::mouse_hook::stop();
+            ctx.send_viewport_cmd(ViewportCommand::MousePassthrough(false));
+        }
         app.set_color(center_color);
         app.initial_launch = false;
         app.mode = AppMode::Detail;

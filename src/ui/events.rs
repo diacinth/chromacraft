@@ -59,6 +59,10 @@ fn start_picking_mode(app: &mut ChromaApp, ctx: &egui::Context) {
     app.mode = AppMode::Picking;
     app.pick_start_time = Some(std::time::Instant::now());
 
+    // 安装低级鼠标钩子：取色期间拦截左键，避免点击穿透激活下层窗口
+    #[cfg(target_os = "windows")]
+    crate::screen::mouse_hook::start();
+
     let (mouse_x, mouse_y) = ScreenTracker::get_cursor_pos();
     let loupe_size = (126.0, 152.0);
 
@@ -87,6 +91,12 @@ fn start_picking_mode(app: &mut ChromaApp, ctx: &egui::Context) {
 }
 
 fn open_detail_window(app: &mut ChromaApp, ctx: &egui::Context) {
+    // 若从取色状态直接切回主界面，确保钩子卸载、穿透关闭
+    if app.mode == AppMode::Picking {
+        #[cfg(target_os = "windows")]
+        crate::screen::mouse_hook::stop();
+        ctx.send_viewport_cmd(ViewportCommand::MousePassthrough(false));
+    }
     app.mode = AppMode::Detail;
     ctx.send_viewport_cmd(ViewportCommand::InnerSize(app.detail_window_size()));
     ctx.send_viewport_cmd(ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
