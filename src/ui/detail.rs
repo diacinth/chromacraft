@@ -83,11 +83,26 @@ fn render_main_title_bar(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeCol
             let close_fg = if close_resp.hovered() { Color32::WHITE } else { theme.text_secondary };
             ui.painter().rect_filled(close_rect, CornerRadius { nw: 0, ne: 8, sw: 0, se: 0 }, close_bg);
 
+            // 已记住关闭行为时，右键可临时重新选择
+            if close_resp.hovered() && app.close_action.is_some() {
+                let hint = match app.lang {
+                    Language::Zh => "右键：重新选择关闭行为",
+                    Language::En => "Right-click: re-choose close action",
+                };
+                close_resp.clone().on_hover_text(hint);
+            }
+
             let c = close_rect.center();
             ui.painter().line_segment([Pos2::new(c.x - 4.5, c.y - 4.5), Pos2::new(c.x + 4.5, c.y + 4.5)], Stroke::new(1.2, close_fg));
             ui.painter().line_segment([Pos2::new(c.x - 4.5, c.y + 4.5), Pos2::new(c.x + 4.5, c.y - 4.5)], Stroke::new(1.2, close_fg));
 
-            if close_resp.clicked() {
+            if close_resp.clicked_by(egui::PointerButton::Secondary) {
+                // 右键关闭按钮：忽略已记住的行为，本次重新弹窗选择（不改动配置）
+                app.close_choice_overridden = true;
+                app.temp_close_choice = app.close_action.unwrap_or(CloseAction::MinimizeToTray);
+                app.remember_close_choice = app.close_action.is_none();
+                app.show_close_dialog = true;
+            } else if close_resp.clicked() {
                 handle_close_button_clicked(app, ctx);
             }
 
@@ -107,6 +122,11 @@ fn render_main_title_bar(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeCol
 }
 
 fn handle_close_button_clicked(app: &mut ChromaApp, ctx: &egui::Context) {
+    if app.close_choice_overridden {
+        // 右键触发的一次性重选：弹窗结束后自动恢复原 remembered 行为
+        app.show_close_dialog = true;
+        return;
+    }
     match app.close_action {
         Some(CloseAction::Quit) => std::process::exit(0),
         Some(CloseAction::MinimizeToTray) => {
@@ -127,6 +147,7 @@ fn render_close_dialog(app: &mut ChromaApp, ui: &mut egui::Ui, ctx: &egui::Conte
     // 键盘支持：ESC 取消
     if ctx.input(|i| i.key_pressed(Key::Escape)) {
         app.show_close_dialog = false;
+        app.close_choice_overridden = false;
         return;
     }
 
@@ -291,6 +312,7 @@ fn render_close_dialog(app: &mut ChromaApp, ui: &mut egui::Ui, ctx: &egui::Conte
             app.close_action = Some(app.temp_close_choice);
             app.save_config();
         }
+        app.close_choice_overridden = false;
         match app.temp_close_choice {
             CloseAction::Quit => std::process::exit(0),
             CloseAction::MinimizeToTray => {
@@ -301,6 +323,7 @@ fn render_close_dialog(app: &mut ChromaApp, ui: &mut egui::Ui, ctx: &egui::Conte
 
     if close_dialog {
         app.show_close_dialog = false;
+        app.close_choice_overridden = false;
     }
 }
 

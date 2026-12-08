@@ -74,6 +74,8 @@ pub struct ChromaApp {
     pub temp_close_choice: CloseAction,
     pub remember_close_choice: bool,
     pub modal_flash_until: Option<std::time::Instant>,
+    // 临时反悔：本次关闭忽略已记住的行为，重新弹窗选择
+    pub close_choice_overridden: bool,
 }
 
 impl Default for ChromaApp {
@@ -132,6 +134,7 @@ impl Default for ChromaApp {
             temp_close_choice: CloseAction::MinimizeToTray,
             remember_close_choice: true,
             modal_flash_until: None,
+            close_choice_overridden: false,
         };
         app.sync_inputs_from_color();
         app
