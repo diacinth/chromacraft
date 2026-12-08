@@ -1,6 +1,6 @@
 [package]
 name = "rust_color_picker"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 
 [dependencies]
@@ -15,11 +15,12 @@ arboard = "3.7"
 # 配置持久化
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+directories = "6.0"
 
 # 全局快捷键与系统托盘
-global-hotkey = "0.6"
-tray-icon = "0.19"
-muda = "0.15"
+global-hotkey = "0.11"
+tray-icon = "0.28"
+muda = "0.22"
 
 # Windows API：获取屏幕像素和鼠标全局坐标
 [target.'cfg(target_os = "windows")'.dependencies]
@@ -38,8 +39,15 @@ core-foundation = "0.10"
 # Linux 专用依赖
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = { version = "0.14", features = ["all-extensions"] }
-gtk = "0.18"
+gtk = "0.19"
 
 [build-dependencies]
 [target.'cfg(target_os = "windows")'.build-dependencies]
 winresource = "0.1"
+
+[profile.release]
+opt-level = 3          # 最大优化
+lto = true             # 开启链接时优化（跨 crate 内联）
+codegen-units = 1      # 降低并行编译单元以换取更极致的体积与速度优化
+panic = "abort"        # 去掉栈展开符号，大幅缩减二进制体积
+strip = true           # 自动剥离 debug 符号（不需要再手动跑 strip 命令）

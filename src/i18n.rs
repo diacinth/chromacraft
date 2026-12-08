@@ -28,6 +28,12 @@ pub struct Strings {
     pub tray_pick: &'static str,
     pub tray_quit: &'static str,
 
+    // 关闭确认弹窗
+    pub close_dialog_title: &'static str,
+    pub close_option_tray: &'static str,
+    pub close_option_quit: &'static str,
+    pub close_remember: &'static str,
+
     // RGB
     pub red: &'static str,
     pub green: &'static str,
@@ -64,8 +70,13 @@ pub fn get_text(lang: Language) -> Strings {
             theme_dark: "🌙 深色",
 
             tray_show: "显示主界面",
-            tray_pick: "快捷取色 (Win+Shift+C)",
+            tray_pick: "快捷取色 (Ctrl+Alt+C)",
             tray_quit: "退出程序",
+
+            close_dialog_title: "关闭提示",
+            close_option_tray: "最小化到系统托盘，不退出程序",
+            close_option_quit: "彻底退出程序",
+            close_remember: "记住我的选择，不再提示",
 
             red: "红:",
             green: "绿:",
@@ -97,8 +108,13 @@ pub fn get_text(lang: Language) -> Strings {
             theme_dark: "🌙 Dark",
 
             tray_show: "Show Window",
-            tray_pick: "Quick Pick (Win+Shift+C)",
+            tray_pick: "Quick Pick (Ctrl+Alt+C)",
             tray_quit: "Quit",
+
+            close_dialog_title: "Close Options",
+            close_option_tray: "Minimize to system tray",
+            close_option_quit: "Exit program",
+            close_remember: "Remember my choice",
 
             red: "Red:",
             green: "Green:",

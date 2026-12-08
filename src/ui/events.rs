@@ -1,0 +1,96 @@
+use crate::app::{AppMode, ChromaApp};
+use crate::PENDING_TRAY_ACTION;
+use crate::screen::ScreenTracker;
+use crate::ui::calculate_safe_window_pos;
+use eframe::egui::{self, Vec2, ViewportCommand};
+use global_hotkey::GlobalHotKeyEvent;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+use tray_icon::TrayIconEvent;
+
+pub fn handle_system_events(app: &mut ChromaApp, ctx: &egui::Context) {
+    // 后台心跳保底
+    ctx.request_repaint_after(Duration::from_millis(50));
+
+    handle_global_hotkey(app, ctx);
+    handle_tray_event(app, ctx);
+    handle_direct_tray_action(app, ctx);
+}
+
+fn handle_global_hotkey(app: &mut ChromaApp, ctx: &egui::Context) {
+    while let Ok(event) = GlobalHotKeyEvent::receiver().try_recv() {
+        // 如果正在展示关闭提示模态窗，排空快捷键，防止打断关闭决策
+        if app.show_close_dialog {
+            continue;
+        }
+
+        if let Some(hk) = app.hotkey {
+            if event.id == hk.id() {
+                start_picking_mode(app, ctx);
+            }
+        }
+    }
+}
+
+fn handle_tray_event(app: &mut ChromaApp, ctx: &egui::Context) {
+    while let Ok(tray_event) = TrayIconEvent::receiver().try_recv() {
+        if let TrayIconEvent::DoubleClick { .. } = tray_event {
+            open_detail_window(app, ctx);
+        }
+    }
+}
+
+// 消费后台线程直通分发的托盘指令
+fn handle_direct_tray_action(app: &mut ChromaApp, ctx: &egui::Context) {
+    match PENDING_TRAY_ACTION.swap(0, Ordering::SeqCst) {
+        1 => open_detail_window(app, ctx),
+        2 => {
+            if app.show_close_dialog {
+                open_detail_window(app, ctx);
+            } else {
+                start_picking_mode(app, ctx);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn start_picking_mode(app: &mut ChromaApp, ctx: &egui::Context) {
+    app.mode = AppMode::Picking;
+    app.pick_start_time = Some(std::time::Instant::now());
+
+    let (mouse_x, mouse_y) = ScreenTracker::get_cursor_pos();
+    let loupe_size = (126.0, 152.0);
+
+    let screen_size = ctx.input(|i| {
+        if let Some(mon_size) = i.viewport().monitor_size {
+            (mon_size.x, mon_size.y)
+        } else if let Some(rect) = i.raw.screen_rect {
+            (rect.width(), rect.height())
+        } else {
+            (1920.0, 1080.0)
+        }
+    });
+
+    let safe_pos = calculate_safe_window_pos((mouse_x, mouse_y), loupe_size, screen_size, 22.0);
+
+    // 【关键优化：消除闪烁】
+    // 必须“先定位、先改尺寸、先置顶”，最后一步才 Visible(true)
+    // 如果先 Visible，Windows DWM 会在老位置和老尺寸（430x386 主界面）把残影闪现一下！
+    ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(loupe_size.0, loupe_size.1)));
+    ctx.send_viewport_cmd(ViewportCommand::OuterPosition(safe_pos));
+    ctx.send_viewport_cmd(ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
+    ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+    ctx.send_viewport_cmd(ViewportCommand::Focus);
+
+    ctx.request_repaint();
+}
+
+fn open_detail_window(app: &mut ChromaApp, ctx: &egui::Context) {
+    app.mode = AppMode::Detail;
+    ctx.send_viewport_cmd(ViewportCommand::InnerSize(app.detail_window_size()));
+    ctx.send_viewport_cmd(ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
+    ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+    ctx.send_viewport_cmd(ViewportCommand::Focus);
+    ctx.request_repaint();
+}
