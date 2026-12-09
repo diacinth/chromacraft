@@ -71,6 +71,7 @@ fn check_escape(app: &mut ChromaApp, ui: &mut egui::Ui, ctx: &egui::Context) -> 
         ctx.send_viewport_cmd(ViewportCommand::MousePassthrough(false));
         if app.initial_launch {
             ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+            app.window_visible = false;
             return true;
         }
         app.mode = AppMode::Detail;

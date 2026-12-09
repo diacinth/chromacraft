@@ -67,6 +67,13 @@ pub struct ChromaApp {
     pub hotkey_manager: Option<GlobalHotKeyManager>,
     pub hotkey: Option<HotKey>,
     pub pick_start_time: Option<std::time::Instant>,
+    // 窗口可见性追踪（与 ViewportCommand::Visible 同步维护，用于后台心跳降频）
+    pub window_visible: bool,
+
+    // 托盘菜单项句柄：语言切换时实时同步菜单文案
+    pub tray_show_item: Option<muda::MenuItem>,
+    pub tray_pick_item: Option<muda::MenuItem>,
+    pub tray_quit_item: Option<muda::MenuItem>,
 
     // 关闭确认对话框相关状态
     pub close_action: Option<CloseAction>,
@@ -129,6 +136,10 @@ impl Default for ChromaApp {
             hotkey_manager: None,
             hotkey: None,
             pick_start_time: Some(std::time::Instant::now()),
+            window_visible: true,
+            tray_show_item: None,
+            tray_pick_item: None,
+            tray_quit_item: None,
             close_action,
             show_close_dialog: false,
             temp_close_choice: CloseAction::MinimizeToTray,
@@ -178,6 +189,20 @@ impl ChromaApp {
 
     pub fn is_dark_mode(&self) -> bool {
         self.theme_preference == ThemePreference::Dark
+    }
+
+    /// 按当前语言刷新托盘菜单文案（启动时与语言切换时调用）
+    pub fn sync_tray_menu_texts(&self) {
+        let t = crate::i18n::get_text(self.lang);
+        if let Some(item) = &self.tray_show_item {
+            item.set_text(t.tray_show);
+        }
+        if let Some(item) = &self.tray_pick_item {
+            item.set_text(t.tray_pick);
+        }
+        if let Some(item) = &self.tray_quit_item {
+            item.set_text(t.tray_quit);
+        }
     }
 
     pub fn sync_inputs_from_color(&mut self) {

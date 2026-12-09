@@ -116,6 +116,7 @@ fn render_main_title_bar(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeCol
 
             if min_resp.clicked() {
                 ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+                app.window_visible = false;
             }
         });
     });
@@ -131,6 +132,7 @@ fn handle_close_button_clicked(app: &mut ChromaApp, ctx: &egui::Context) {
         Some(CloseAction::Quit) => std::process::exit(0),
         Some(CloseAction::MinimizeToTray) => {
             ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+            app.window_visible = false;
         }
         None => {
             app.show_close_dialog = true;
@@ -317,6 +319,7 @@ fn render_close_dialog(app: &mut ChromaApp, ui: &mut egui::Ui, ctx: &egui::Conte
             CloseAction::Quit => std::process::exit(0),
             CloseAction::MinimizeToTray => {
                 ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+                app.window_visible = false;
             }
         }
     }
@@ -480,6 +483,7 @@ fn render_switch_actions(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeCol
             Language::Zh => Language::En,
             Language::En => Language::Zh,
         };
+        app.sync_tray_menu_texts();
         app.save_config();
     }
 

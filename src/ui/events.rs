@@ -9,8 +9,11 @@ use std::time::Duration;
 use tray_icon::TrayIconEvent;
 
 pub fn handle_system_events(app: &mut ChromaApp, ctx: &egui::Context) {
-    // 后台心跳保底
-    ctx.request_repaint_after(Duration::from_millis(50));
+    // 心跳保底：窗口可见时 50ms；藏进托盘/最小化时放宽到 500ms，降低后台功耗
+    // （托盘/热键事件均通过 request_repaint 主动唤醒，不受降频影响）
+    let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
+    let heartbeat = if app.window_visible && !minimized { 50 } else { 500 };
+    ctx.request_repaint_after(Duration::from_millis(heartbeat));
 
     handle_global_hotkey(app, ctx);
     handle_tray_event(app, ctx);
@@ -85,6 +88,7 @@ fn start_picking_mode(app: &mut ChromaApp, ctx: &egui::Context) {
     ctx.send_viewport_cmd(ViewportCommand::OuterPosition(safe_pos));
     ctx.send_viewport_cmd(ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
     ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+    app.window_visible = true;
     ctx.send_viewport_cmd(ViewportCommand::Focus);
 
     ctx.request_repaint();
@@ -101,6 +105,7 @@ fn open_detail_window(app: &mut ChromaApp, ctx: &egui::Context) {
     ctx.send_viewport_cmd(ViewportCommand::InnerSize(app.detail_window_size()));
     ctx.send_viewport_cmd(ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
     ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+    app.window_visible = true;
     ctx.send_viewport_cmd(ViewportCommand::Focus);
     ctx.request_repaint();
 }

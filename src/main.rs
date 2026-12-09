@@ -10,7 +10,7 @@ mod theme;
 mod ui;
 
 use app::ChromaApp;
-use eframe::egui::{IconData, Vec2, ViewportBuilder};
+use eframe::egui::{FontData, FontDefinitions, FontFamily, IconData, Vec2, ViewportBuilder};
 use global_hotkey::{
     hotkey::{Code, HotKey, Modifiers},
     GlobalHotKeyManager,
@@ -35,6 +35,24 @@ fn load_custom_icon() -> Option<Arc<IconData>> {
         width,
         height,
     }))
+}
+
+/// 注册内嵌 CJK 子集字体为最高优先级，保证三平台中文/符号渲染一致
+/// 字体由 tools/gen_font_subset.py 生成；emoji 保留 egui 内置字体回退
+fn setup_fonts(ctx: &eframe::egui::Context) {
+    let mut fonts = FontDefinitions::default();
+    fonts.font_data.insert(
+        "chroma_ui".to_owned(),
+        Arc::new(FontData::from_static(include_bytes!("../assets/ui_font.ttf"))),
+    );
+    for family in [FontFamily::Proportional, FontFamily::Monospace] {
+        fonts
+            .families
+            .entry(family)
+            .or_default()
+            .insert(0, "chroma_ui".to_owned());
+    }
+    ctx.set_fonts(fonts);
 }
 
 fn main() -> Result<(), eframe::Error> {
@@ -62,11 +80,11 @@ fn main() -> Result<(), eframe::Error> {
         });
     }
 
-    // 1. 初始化系统托盘菜单 (统一快捷键为 Ctrl+Alt+C)
+    // 1. 初始化系统托盘菜单（文案随配置语言，启动后由 sync_tray_menu_texts 同步）
     let tray_menu = Menu::new();
-    let item_show = MenuItem::with_id("tray_show", "显示主界面 (Show)", true, None);
-    let item_pick = MenuItem::with_id("tray_pick", "吸管取色 (Pick) [Ctrl+Alt+C]", true, None);
-    let item_quit = MenuItem::with_id("tray_quit", "退出 (Quit)", true, None);
+    let item_show = MenuItem::with_id("tray_show", "", true, None);
+    let item_pick = MenuItem::with_id("tray_pick", "", true, None);
+    let item_quit = MenuItem::with_id("tray_quit", "", true, None);
     let _ = tray_menu.append_items(&[&item_show, &item_pick, &item_quit]);
 
     let tray_icon_img = TrayIconImage::from_rgba(icon_data.rgba.clone(), icon_data.width, icon_data.height)
@@ -107,6 +125,7 @@ fn main() -> Result<(), eframe::Error> {
         options,
         Box::new(move |cc| {
             let ctx = cc.egui_ctx.clone();
+            setup_fonts(&ctx);
 
             // 托盘后台专用常驻线程：实现退出秒杀 + 菜单即时唤醒 UI
             std::thread::spawn(move || {
@@ -133,6 +152,10 @@ fn main() -> Result<(), eframe::Error> {
             let mut app = ChromaApp::default();
             app.hotkey_manager = hotkey_manager;
             app.hotkey = Some(hotkey);
+            app.tray_show_item = Some(item_show);
+            app.tray_pick_item = Some(item_pick);
+            app.tray_quit_item = Some(item_quit);
+            app.sync_tray_menu_texts();
             Ok(Box::new(app))
         }),
     )
