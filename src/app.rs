@@ -248,7 +248,7 @@ impl ChromaApp {
         let _ = std::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port));
     }
 
-    /// 按当前语言刷新托盘菜单文案（启动时与语言切换时调用）
+    /// 按当前语言刷新托盘菜单文案与图标悬浮提示（启动时与语言切换时调用）
     pub fn sync_tray_menu_texts(&self) {
         let t = crate::i18n::get_text(self.lang);
         if let Some(item) = &self.tray_show_item {
@@ -259,6 +259,9 @@ impl ChromaApp {
         }
         if let Some(item) = &self.tray_quit_item {
             item.set_text(t.tray_quit);
+        }
+        if let Some(tray) = &self.tray_icon {
+            let _ = tray.set_tooltip(Some(t.app_name));
         }
     }
 

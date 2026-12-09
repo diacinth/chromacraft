@@ -107,7 +107,7 @@ fn main() -> Result<(), eframe::Error> {
 
     let tray_icon = TrayIconBuilder::new()
         .with_menu(Box::new(tray_menu))
-        .with_tooltip("炫彩取色器 (ChromaCraft)")
+        // 悬浮文案先置空，启动后由 sync_tray_menu_texts 按配置语言统一填充
         .with_icon(tray_icon_img)
         .build()
         .ok();
