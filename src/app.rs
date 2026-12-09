@@ -76,6 +76,10 @@ pub struct ChromaApp {
     pub tray_quit_item: Option<muda::MenuItem>,
     // 托盘图标句柄：优雅退出时主动销毁，避免残留幽灵图标
     pub tray_icon: Option<tray_icon::TrayIcon>,
+    // 单实例锁句柄：持有期间独占实例身份，退出时自动释放
+    pub single_instance: Option<single_instance::SingleInstance>,
+    // 跨进程唤醒监听：第二实例启动时通过它唤醒已有实例的主界面
+    pub instance_listener: Option<std::net::TcpListener>,
 
     // 关闭确认对话框相关状态
     pub close_action: Option<CloseAction>,
@@ -143,6 +147,8 @@ impl Default for ChromaApp {
             tray_pick_item: None,
             tray_quit_item: None,
             tray_icon: None,
+            single_instance: None,
+            instance_listener: None,
             close_action,
             show_close_dialog: false,
             temp_close_choice: CloseAction::MinimizeToTray,
@@ -162,6 +168,14 @@ impl ChromaApp {
             return config_dir.join("settings.json");
         }
         PathBuf::from("chroma_settings.json")
+    }
+
+    /// 单实例唤醒端口文件（与配置同目录）：首实例写入监听端口，第二实例读取后连接唤醒
+    pub fn wake_port_path() -> PathBuf {
+        Self::config_file_path()
+            .parent()
+            .map(|p| p.join("instance_port"))
+            .unwrap_or_else(|| PathBuf::from("chroma_instance_port"))
     }
 
     pub fn save_config(&self) {
@@ -205,6 +219,30 @@ impl ChromaApp {
         }
         crate::arm_quit_watchdog();
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
+    /// 消费第二实例的跨进程唤醒连接：有连接到达则返回 true（非阻塞）
+    pub fn poll_instance_wake(&self) -> bool {
+        let Some(listener) = &self.instance_listener else {
+            return false;
+        };
+        let mut woke = false;
+        while let Ok((stream, _)) = listener.accept() {
+            drop(stream);
+            woke = true;
+        }
+        woke
+    }
+
+    /// 通知已在运行的实例显示主界面（第二实例启动时调用，随后静默退出）
+    pub fn notify_existing_instance() {
+        let Ok(port_str) = std::fs::read_to_string(Self::wake_port_path()) else {
+            return;
+        };
+        let Ok(port) = port_str.trim().parse::<u16>() else {
+            return;
+        };
+        let _ = std::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port));
     }
 
     /// 按当前语言刷新托盘菜单文案（启动时与语言切换时调用）

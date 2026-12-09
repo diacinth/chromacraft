@@ -18,6 +18,11 @@ pub fn handle_system_events(app: &mut ChromaApp, ctx: &egui::Context) {
     handle_global_hotkey(app, ctx);
     handle_tray_event(app, ctx);
     handle_direct_tray_action(app, ctx);
+
+    // 第二实例启动唤醒：弹出主界面（随心跳轮询，隐藏态最迟 500ms 内响应）
+    if app.poll_instance_wake() && !app.show_close_dialog {
+        open_detail_window(app, ctx);
+    }
 }
 
 fn handle_global_hotkey(app: &mut ChromaApp, ctx: &egui::Context) {

@@ -63,7 +63,31 @@ fn setup_fonts(ctx: &eframe::egui::Context) {
     ctx.set_fonts(fonts);
 }
 
+/// 单实例唯一标识（Windows 命名互斥体 / Linux 抽象 socket / macOS 锁文件名）
+const SINGLE_INSTANCE_ID: &str = "com.chromacraft.colorpicker.instance";
+
 fn main() -> Result<(), eframe::Error> {
+    // 0. 单实例检测：已有实例在跑则唤醒其主界面后静默退出（macOS 锁文件需完整路径）
+    let instance_key = if cfg!(target_os = "macos") {
+        let lock_path = app::ChromaApp::config_file_path()
+            .parent()
+            .map(|p| p.join("instance.lock"))
+            .unwrap_or_else(|| std::path::PathBuf::from("chroma_instance.lock"));
+        if let Some(parent) = lock_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        lock_path.to_string_lossy().into_owned()
+    } else {
+        SINGLE_INSTANCE_ID.to_owned()
+    };
+    let single_instance = single_instance::SingleInstance::new(&instance_key).ok();
+    if let Some(ref si) = single_instance {
+        if !si.is_single() {
+            app::ChromaApp::notify_existing_instance();
+            return Ok(());
+        }
+    }
+
     let icon_data = load_custom_icon().unwrap_or_else(|| Arc::new(icon::generate_app_icon()));
 
     #[cfg(target_os = "linux")]
@@ -112,6 +136,23 @@ fn main() -> Result<(), eframe::Error> {
         match manager.register(hotkey) {
             Ok(_) => println!("✓ Global hotkey registered successfully: Ctrl+Alt+C"),
             Err(err) => eprintln!("✗ Failed to register hotkey: {:?}", err),
+        }
+    }
+
+    // 2.5 跨进程唤醒监听：仅绑定本机回环，端口写入配置文件供第二实例连接
+    let instance_listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .and_then(|l| {
+            l.set_nonblocking(true)?;
+            Ok(l)
+        })
+        .ok();
+    if let Some(ref listener) = instance_listener {
+        if let Ok(addr) = listener.local_addr() {
+            let port_path = app::ChromaApp::wake_port_path();
+            if let Some(parent) = port_path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = std::fs::write(port_path, addr.port().to_string());
         }
     }
 
@@ -164,6 +205,8 @@ fn main() -> Result<(), eframe::Error> {
             app.tray_pick_item = Some(item_pick);
             app.tray_quit_item = Some(item_quit);
             app.tray_icon = tray_icon;
+            app.single_instance = single_instance;
+            app.instance_listener = instance_listener;
             app.sync_tray_menu_texts();
             Ok(Box::new(app))
         }),
