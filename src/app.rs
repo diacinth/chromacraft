@@ -74,6 +74,8 @@ pub struct ChromaApp {
     pub tray_show_item: Option<muda::MenuItem>,
     pub tray_pick_item: Option<muda::MenuItem>,
     pub tray_quit_item: Option<muda::MenuItem>,
+    // 托盘图标句柄：优雅退出时主动销毁，避免残留幽灵图标
+    pub tray_icon: Option<tray_icon::TrayIcon>,
 
     // 关闭确认对话框相关状态
     pub close_action: Option<CloseAction>,
@@ -140,6 +142,7 @@ impl Default for ChromaApp {
             tray_show_item: None,
             tray_pick_item: None,
             tray_quit_item: None,
+            tray_icon: None,
             close_action,
             show_close_dialog: false,
             temp_close_choice: CloseAction::MinimizeToTray,
@@ -189,6 +192,19 @@ impl ChromaApp {
 
     pub fn is_dark_mode(&self) -> bool {
         self.theme_preference == ThemePreference::Dark
+    }
+
+    /// 统一优雅退出出口：落盘配置 → 卸载鼠标钩子 → 销毁托盘图标 → 关闭窗口
+    /// 硬退兜底由 main.rs 的 watchdog 线程负责，避免 Close 流程卡死导致退不掉
+    pub fn request_quit(&mut self, ctx: &eframe::egui::Context) {
+        self.save_config();
+        #[cfg(target_os = "windows")]
+        crate::screen::mouse_hook::stop();
+        if let Some(tray) = self.tray_icon.take() {
+            drop(tray);
+        }
+        crate::arm_quit_watchdog();
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 
     /// 按当前语言刷新托盘菜单文案（启动时与语言切换时调用）

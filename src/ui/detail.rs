@@ -129,7 +129,7 @@ fn handle_close_button_clicked(app: &mut ChromaApp, ctx: &egui::Context) {
         return;
     }
     match app.close_action {
-        Some(CloseAction::Quit) => std::process::exit(0),
+        Some(CloseAction::Quit) => app.request_quit(ctx),
         Some(CloseAction::MinimizeToTray) => {
             ctx.send_viewport_cmd(ViewportCommand::Visible(false));
             app.window_visible = false;
@@ -316,7 +316,7 @@ fn render_close_dialog(app: &mut ChromaApp, ui: &mut egui::Ui, ctx: &egui::Conte
         }
         app.close_choice_overridden = false;
         match app.temp_close_choice {
-            CloseAction::Quit => std::process::exit(0),
+            CloseAction::Quit => app.request_quit(ctx),
             CloseAction::MinimizeToTray => {
                 ctx.send_viewport_cmd(ViewportCommand::Visible(false));
                 app.window_visible = false;

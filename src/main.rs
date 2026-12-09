@@ -23,8 +23,16 @@ use tray_icon::{Icon as TrayIconImage, TrayIconBuilder};
 #[cfg(target_os = "linux")]
 use gtk::glib;
 
-// 托盘指令原子同步：0 无, 1 显示主界面, 2 开启取色
+// 托盘指令原子同步：0 无, 1 显示主界面, 2 开启取色, 3 请求优雅退出
 pub static PENDING_TRAY_ACTION: AtomicU8 = AtomicU8::new(0);
+
+/// 启动退出兜底线程：优雅退出（ViewportCommand::Close）若 800ms 内未完成则硬退
+pub fn arm_quit_watchdog() {
+    std::thread::spawn(|| {
+        std::thread::sleep(std::time::Duration::from_millis(800));
+        std::process::exit(0);
+    });
+}
 
 fn load_custom_icon() -> Option<Arc<IconData>> {
     let icon_bytes = include_bytes!("../assets/icon.ico");
@@ -90,7 +98,7 @@ fn main() -> Result<(), eframe::Error> {
     let tray_icon_img = TrayIconImage::from_rgba(icon_data.rgba.clone(), icon_data.width, icon_data.height)
         .expect("Failed to create tray icon image");
 
-    let _tray_icon = TrayIconBuilder::new()
+    let tray_icon = TrayIconBuilder::new()
         .with_menu(Box::new(tray_menu))
         .with_tooltip("炫彩取色器 (ChromaCraft)")
         .with_icon(tray_icon_img)
@@ -127,14 +135,14 @@ fn main() -> Result<(), eframe::Error> {
             let ctx = cc.egui_ctx.clone();
             setup_fonts(&ctx);
 
-            // 托盘后台专用常驻线程：实现退出秒杀 + 菜单即时唤醒 UI
+            // 托盘后台常驻线程：只做指令转发 + 唤醒 UI，退出逻辑统一在 UI 线程优雅处理
             std::thread::spawn(move || {
                 let menu_channel = muda::MenuEvent::receiver();
                 while let Ok(event) = menu_channel.recv() {
                     match event.id.0.as_str() {
                         "tray_quit" => {
-                            // 0 毫秒操作系统级强制秒退！
-                            std::process::exit(0);
+                            PENDING_TRAY_ACTION.store(3, Ordering::SeqCst);
+                            ctx.request_repaint(); // 叫醒 UI 走 request_quit 优雅退出
                         }
                         "tray_show" => {
                             PENDING_TRAY_ACTION.store(1, Ordering::SeqCst);
@@ -155,6 +163,7 @@ fn main() -> Result<(), eframe::Error> {
             app.tray_show_item = Some(item_show);
             app.tray_pick_item = Some(item_pick);
             app.tray_quit_item = Some(item_quit);
+            app.tray_icon = tray_icon;
             app.sync_tray_menu_texts();
             Ok(Box::new(app))
         }),

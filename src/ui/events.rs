@@ -54,6 +54,7 @@ fn handle_direct_tray_action(app: &mut ChromaApp, ctx: &egui::Context) {
                 start_picking_mode(app, ctx);
             }
         }
+        3 => app.request_quit(ctx),
         _ => {}
     }
 }
