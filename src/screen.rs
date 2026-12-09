@@ -109,11 +109,10 @@ pub mod mouse_hook {
                     }
                     return 1; // 吞掉按下：下层窗口不会收到点击
                 }
-                WM_LBUTTONUP => {
-                    if SWALLOWED_DOWN.swap(false, Ordering::SeqCst) {
+                WM_LBUTTONUP
+                    if SWALLOWED_DOWN.swap(false, Ordering::SeqCst) => {
                         return 1; // 吞掉配对的抬起
                     }
-                }
                 _ => {}
             }
         }
@@ -304,12 +303,11 @@ pub mod mouse_grab {
     pub fn try_recv_click() -> Option<(i32, i32)> {
         let _ = super::x11_conn::with_conn(|conn, _screen| {
             while let Ok(Some(event)) = conn.poll_for_event() {
-                if let Event::ButtonPress(press) = event {
-                    if press.detail == 1 {
-                        if let Ok(mut slot) = click_slot().lock() {
-                            *slot = Some((press.root_x as i32, press.root_y as i32));
-                        }
-                    }
+                if let Event::ButtonPress(press) = event
+                    && press.detail == 1
+                    && let Ok(mut slot) = click_slot().lock()
+                {
+                    *slot = Some((press.root_x as i32, press.root_y as i32));
                 }
             }
             Some(())
@@ -451,14 +449,14 @@ impl ScreenTracker {
                         DIB_RGB_COLORS,
                     );
 
-                    for row in 0..size {
-                        for col in 0..size {
+                    for (row, matrix_row) in matrix.iter_mut().enumerate() {
+                        for (col, cell) in matrix_row.iter_mut().enumerate() {
                             let idx = (row * size + col) * 4;
                             if idx + 2 < buf.len() {
                                 let b = buf[idx];
                                 let g = buf[idx + 1];
                                 let r = buf[idx + 2];
-                                matrix[row][col] = ColorModel::new(r, g, b);
+                                *cell = ColorModel::new(r, g, b);
                             }
                         }
                     }
@@ -497,13 +495,13 @@ impl ScreenTracker {
                 let data = image.data();
                 let bytes = data.bytes();
                 let bytes_per_row = image.bytes_per_row();
-                let bytes_per_pixel = (image.bits_per_pixel() / 8) as usize;
+                let bytes_per_pixel = image.bits_per_pixel() / 8;
 
-                for row in 0..size {
-                    for col in 0..size {
+                for (row, matrix_row) in matrix.iter_mut().enumerate() {
+                    for (col, cell) in matrix_row.iter_mut().enumerate() {
                         let offset = row * bytes_per_row + col * bytes_per_pixel;
                         if offset + 2 < bytes.len() {
-                            matrix[row][col] = ColorModel::new(bytes[offset + 2], bytes[offset + 1], bytes[offset]);
+                            *cell = ColorModel::new(bytes[offset + 2], bytes[offset + 1], bytes[offset]);
                         }
                     }
                 }
@@ -538,14 +536,14 @@ impl ScreenTracker {
                     .ok()?;
                 let data = &img_reply.data;
                 // X11 ZPixmap 32 位通常为 BGRA / BGR0 排布
-                for row in 0..size {
-                    for col in 0..size {
+                for (row, matrix_row) in matrix.iter_mut().enumerate() {
+                    for (col, cell) in matrix_row.iter_mut().enumerate() {
                         let idx = (row * size + col) * 4;
                         if idx + 2 < data.len() {
                             let b = data[idx];
                             let g = data[idx + 1];
                             let r = data[idx + 2];
-                            matrix[row][col] = ColorModel::new(r, g, b);
+                            *cell = ColorModel::new(r, g, b);
                         }
                     }
                 }

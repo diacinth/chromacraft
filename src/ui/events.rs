@@ -33,11 +33,10 @@ fn handle_global_hotkey(app: &mut ChromaApp, ctx: &egui::Context) {
             continue;
         }
 
-        if let Some(hk) = app.hotkey {
-            if event.id == hk.id() {
+        if let Some(hk) = app.hotkey
+            && event.id == hk.id() {
                 start_picking_mode(app, ctx);
             }
-        }
     }
 }
 

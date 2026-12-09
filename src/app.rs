@@ -64,6 +64,8 @@ pub struct ChromaApp {
     pub cmyk_cache: (f32, f32, f32, f32),
 
     pub toast_msg: Option<(String, std::time::Instant)>,
+    // 热键管理器句柄：持有期间保持全局热键注册有效（从不读取，但不可提前释放）
+    #[allow(dead_code)]
     pub hotkey_manager: Option<GlobalHotKeyManager>,
     pub hotkey: Option<HotKey>,
     pub pick_start_time: Option<std::time::Instant>,
@@ -76,7 +78,8 @@ pub struct ChromaApp {
     pub tray_quit_item: Option<muda::MenuItem>,
     // 托盘图标句柄：优雅退出时主动销毁，避免残留幽灵图标
     pub tray_icon: Option<tray_icon::TrayIcon>,
-    // 单实例锁句柄：持有期间独占实例身份，退出时自动释放
+    // 单实例锁句柄：持有期间独占实例身份，退出时自动释放（从不读取，仅靠所有权保活）
+    #[allow(dead_code)]
     pub single_instance: Option<single_instance::SingleInstance>,
     // 跨进程唤醒监听：第二实例启动时通过它唤醒已有实例的主界面
     pub instance_listener: Option<std::net::TcpListener>,

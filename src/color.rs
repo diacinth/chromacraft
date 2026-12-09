@@ -13,11 +13,11 @@ impl ColorModel {
         Self { r, g, b }
     }
 
-    pub fn to_color32(&self) -> Color32 {
+    pub fn to_color32(self) -> Color32 {
         Color32::from_rgb(self.r, self.g, self.b)
     }
 
-    pub fn to_hex(&self) -> String {
+    pub fn to_hex(self) -> String {
         format!("#{:02X}{:02X}{:02X}", self.r, self.g, self.b)
     }
 
@@ -32,7 +32,7 @@ impl ColorModel {
         Some(Self::new(r, g, b))
     }
 
-    pub fn to_rgb_str(&self) -> String {
+    pub fn to_rgb_str(self) -> String {
         format!("rgb({}, {}, {})", self.r, self.g, self.b)
     }
 
@@ -50,7 +50,7 @@ impl ColorModel {
     }
 
     // ================= HSL =================
-    pub fn to_hsl(&self) -> (f32, f32, f32) {
+    pub fn to_hsl(self) -> (f32, f32, f32) {
         let r = self.r as f32 / 255.0;
         let g = self.g as f32 / 255.0;
         let b = self.b as f32 / 255.0;
@@ -113,7 +113,7 @@ impl ColorModel {
         )
     }
 
-    pub fn to_hsl_str(&self) -> String {
+    pub fn to_hsl_str(self) -> String {
         let (h, s, l) = self.to_hsl();
         format!("hsl({:.0}, {:.0}%, {:.0}%)", h, s, l)
     }
@@ -132,7 +132,7 @@ impl ColorModel {
     }
 
     // ================= HSV / HSB =================
-    pub fn to_hsv(&self) -> (f32, f32, f32) {
+    pub fn to_hsv(self) -> (f32, f32, f32) {
         let r = self.r as f32 / 255.0;
         let g = self.g as f32 / 255.0;
         let b = self.b as f32 / 255.0;
@@ -188,7 +188,7 @@ impl ColorModel {
         )
     }
 
-    pub fn to_hsv_str(&self) -> String {
+    pub fn to_hsv_str(self) -> String {
         let (h, s, v) = self.to_hsv();
         format!("hsv({:.0}, {:.0}%, {:.0}%)", h, s, v)
     }
@@ -207,7 +207,7 @@ impl ColorModel {
     }
 
     // ================= CMYK =================
-    pub fn to_cmyk(&self) -> (f32, f32, f32, f32) {
+    pub fn to_cmyk(self) -> (f32, f32, f32, f32) {
         let r = self.r as f32 / 255.0;
         let g = self.g as f32 / 255.0;
         let b = self.b as f32 / 255.0;
@@ -241,7 +241,7 @@ impl ColorModel {
         )
     }
 
-    pub fn to_cmyk_str(&self) -> String {
+    pub fn to_cmyk_str(self) -> String {
         let (c, m, y, k) = self.to_cmyk();
         format!("cmyk({:.0}%, {:.0}%, {:.0}%, {:.0}%)", c, m, y, k)
     }

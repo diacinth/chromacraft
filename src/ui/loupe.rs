@@ -118,13 +118,13 @@ fn draw_pixel_grid(ui: &mut egui::Ui, matrix: &[Vec<ColorModel>], theme: ThemeCo
         let (grid_rect, _) = ui.allocate_exact_size(Vec2::new(grid_size, grid_size), egui::Sense::hover());
         let cell_w = grid_size / 7.0;
 
-        for r in 0..7 {
-            for c in 0..7 {
+        for (r, row_cells) in matrix.iter().enumerate().take(7) {
+            for (c, cell) in row_cells.iter().enumerate().take(7) {
                 let cell_rect = Rect::from_min_size(
                     Pos2::new(grid_rect.min.x + c as f32 * cell_w, grid_rect.min.y + r as f32 * cell_w),
                     Vec2::new(cell_w, cell_w),
                 );
-                ui.painter().rect_filled(cell_rect, CornerRadius::ZERO, matrix[r][c].to_color32());
+                ui.painter().rect_filled(cell_rect, CornerRadius::ZERO, cell.to_color32());
                 ui.painter().rect_stroke(
                     cell_rect,
                     CornerRadius::ZERO,

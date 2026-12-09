@@ -35,7 +35,7 @@ jobs:
             artifact: chromacraft-macos-x64
             binary: chromacraft
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install Linux system deps
         if: runner.os == 'Linux'

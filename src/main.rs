@@ -78,12 +78,11 @@ fn main() -> Result<(), eframe::Error> {
         SINGLE_INSTANCE_ID.to_owned()
     };
     let single_instance = single_instance::SingleInstance::new(&instance_key).ok();
-    if let Some(ref si) = single_instance {
-        if !si.is_single() {
+    if let Some(ref si) = single_instance
+        && !si.is_single() {
             app::ChromaApp::notify_existing_instance();
             return Ok(());
         }
-    }
 
     let icon_data = load_custom_icon().unwrap_or_else(|| Arc::new(icon::generate_app_icon()));
 
@@ -130,15 +129,14 @@ fn main() -> Result<(), eframe::Error> {
             Ok(l)
         })
         .ok();
-    if let Some(ref listener) = instance_listener {
-        if let Ok(addr) = listener.local_addr() {
+    if let Some(ref listener) = instance_listener
+        && let Ok(addr) = listener.local_addr() {
             let port_path = app::ChromaApp::wake_port_path();
             if let Some(parent) = port_path.parent() {
                 let _ = std::fs::create_dir_all(parent);
             }
             let _ = std::fs::write(port_path, addr.port().to_string());
         }
-    }
 
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
@@ -182,15 +180,17 @@ fn main() -> Result<(), eframe::Error> {
                 }
             });
 
-            let mut app = ChromaApp::default();
-            app.hotkey_manager = hotkey_manager;
-            app.hotkey = Some(hotkey);
-            app.tray_show_item = Some(item_show);
-            app.tray_pick_item = Some(item_pick);
-            app.tray_quit_item = Some(item_quit);
-            app.tray_icon = tray_icon;
-            app.single_instance = single_instance;
-            app.instance_listener = instance_listener;
+            let app = ChromaApp {
+                hotkey_manager,
+                hotkey: Some(hotkey),
+                tray_show_item: Some(item_show),
+                tray_pick_item: Some(item_pick),
+                tray_quit_item: Some(item_quit),
+                tray_icon,
+                single_instance,
+                instance_listener,
+                ..Default::default()
+            };
             app.sync_tray_menu_texts();
             Ok(Box::new(app))
         }),

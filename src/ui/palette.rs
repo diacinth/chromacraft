@@ -47,7 +47,7 @@ pub fn render_palette_panel(app: &mut ChromaApp, ui: &mut egui::Ui, theme: Theme
     let mut close_dialog = false;
 
     // 1. 标题栏
-    render_palette_title_bar(ui, state.temp_c, app.is_dark_mode(), theme, &p_t.palette_window_title, &ctx, &mut close_dialog);
+    render_palette_title_bar(ui, state.temp_c, app.is_dark_mode(), theme, p_t.palette_window_title, &ctx, &mut close_dialog);
 
     ui.add_space(2.0);
 
@@ -70,7 +70,7 @@ pub fn render_palette_panel(app: &mut ChromaApp, ui: &mut egui::Ui, theme: Theme
     ui.add_space(4.0);
 
     // 4. 底部确定与取消按钮
-    draw_bottom_actions(ui, theme, &p_t.ok_btn, &p_t.cancel_btn, &mut apply_color, &mut close_dialog);
+    draw_bottom_actions(ui, theme, p_t.ok_btn, p_t.cancel_btn, &mut apply_color, &mut close_dialog);
 
     // 同步回 App
     app.palette_input_mode = input_mode;
@@ -159,8 +159,8 @@ fn draw_2d_spectrum_board(ui: &mut egui::Ui, theme: ThemeColors, state: &mut Pal
     }
     painter.rect_stroke(board_rect, CornerRadius::same(4), Stroke::new(1.0, theme.border_color), StrokeKind::Outside);
 
-    if board_resp.clicked() || board_resp.dragged() {
-        if let Some(pos) = board_resp.interact_pointer_pos() {
+    if (board_resp.clicked() || board_resp.dragged())
+        && let Some(pos) = board_resp.interact_pointer_pos() {
             let norm_x = ((pos.x - board_rect.min.x) / board_rect.width()).clamp(0.0, 1.0);
             let norm_y = ((pos.y - board_rect.min.y) / board_rect.height()).clamp(0.0, 1.0);
             let h = (norm_x * 360.0).round();
@@ -173,7 +173,6 @@ fn draw_2d_spectrum_board(ui: &mut egui::Ui, theme: ThemeColors, state: &mut Pal
             state.hsl = (h, 100.0, l);
             state.cmyk = nc.to_cmyk();
         }
-    }
 }
 
 fn draw_luminance_slider(ui: &mut egui::Ui, theme: ThemeColors, state: &mut PaletteState) {
@@ -192,8 +191,8 @@ fn draw_luminance_slider(ui: &mut egui::Ui, theme: ThemeColors, state: &mut Pale
     }
     ui.painter().rect_stroke(lum_rect, CornerRadius::same(4), Stroke::new(1.0, theme.border_color), StrokeKind::Outside);
 
-    if lum_resp.clicked() || lum_resp.dragged() {
-        if let Some(pos) = lum_resp.interact_pointer_pos() {
+    if (lum_resp.clicked() || lum_resp.dragged())
+        && let Some(pos) = lum_resp.interact_pointer_pos() {
             let norm_y = ((pos.y - lum_rect.min.y) / lum_rect.height()).clamp(0.0, 1.0);
             let l_new = ((1.0 - norm_y) * 100.0).round();
             state.hsl.2 = l_new;
@@ -204,7 +203,6 @@ fn draw_luminance_slider(ui: &mut egui::Ui, theme: ThemeColors, state: &mut Pale
             state.hsv = (hh.round(), sh.round(), vh.round());
             state.cmyk = nc.to_cmyk();
         }
-    }
 }
 
 /// 只有 5 个参数，完全符合 S107
@@ -233,11 +231,10 @@ fn draw_input_controls(
                     ui.label(RichText::new("HEX:").strong().size(12.0).color(theme.text_primary));
                 });
                 let mut hex_val = state.temp_c.to_hex();
-                if g_ui.add(egui::TextEdit::singleline(&mut hex_val).desired_width(170.0)).changed() {
-                    if let Some(nc) = ColorModel::from_hex(&hex_val) {
+                if g_ui.add(egui::TextEdit::singleline(&mut hex_val).desired_width(170.0)).changed()
+                    && let Some(nc) = ColorModel::from_hex(&hex_val) {
                         state.update_from_color(nc);
                     }
-                }
                 g_ui.end_row();
 
                 // 模式下拉行
