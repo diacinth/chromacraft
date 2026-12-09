@@ -1,1 +1,13 @@
 /target
+/dist
+
+# 本地运行残留 / 打包临时产物
+chroma_instance_port
+*.zip
+
+# 字体源仓库（仅供本地重新生成子集，不入库；产物 assets/ui_font.ttf 已提交）
+/noto-cjk-main/
+
+# IDE
+.vscode/
+.idea/

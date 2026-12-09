@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: Check / Test / Clippy (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      # Linux：eframe/x11 与 ksni(D-Bus) 所需系统库
+      # 注意：托盘用 ksni 后端，不再需要 libgtk-3-dev / libayatana-appindicator3-dev
+      - name: Install Linux system deps
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libx11-dev libxrandr-dev libxcursor-dev libxi-dev \
+            libxkbcommon-dev libwayland-dev libdbus-1-dev pkg-config
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      # 三平台完整类型检查：防止单平台 cfg 分支的编译错误漏网
+      - name: Cargo check
+        run: cargo check --locked --all-targets
+
+      - name: Cargo test
+        run: cargo test --locked
+
+      - name: Cargo clippy
+        run: cargo clippy --locked --all-targets

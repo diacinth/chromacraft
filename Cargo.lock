@@ -659,6 +659,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "chromacraft"
+version = "0.6.0"
+dependencies = [
+ "arboard",
+ "core-foundation 0.10.1",
+ "core-graphics 0.25.0",
+ "directories",
+ "eframe",
+ "egui",
+ "global-hotkey",
+ "image",
+ "libc",
+ "muda",
+ "serde",
+ "serde_json",
+ "single-instance",
+ "tray-icon",
+ "windows-sys 0.101.0",
+ "winresource",
+ "x11rb 0.14.0",
+]
+
+[[package]]
 name = "clipboard-win"
 version = "5.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3239,29 +3262,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9da7f59328b09405b181fee1018925fad50f157afb43c0c0f5c522c256dd5907"
 dependencies = [
  "memchr",
-]
-
-[[package]]
-name = "rust_color_picker"
-version = "0.6.0"
-dependencies = [
- "arboard",
- "core-foundation 0.10.1",
- "core-graphics 0.25.0",
- "directories",
- "eframe",
- "egui",
- "global-hotkey",
- "image",
- "libc",
- "muda",
- "serde",
- "serde_json",
- "single-instance",
- "tray-icon",
- "windows-sys 0.101.0",
- "winresource",
- "x11rb 0.14.0",
 ]
 
 [[package]]

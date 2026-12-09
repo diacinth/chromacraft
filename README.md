@@ -1,0 +1,71 @@
+# 炫彩取色器 (ChromaCraft Color Picker)
+
+轻量跨平台屏幕取色工具：全局热键唤起放大镜，像素级取色，多格式复制，常驻系统托盘。
+
+![Rust](https://img.shields.io/badge/Rust-1.85%2B-orange) ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-blue) ![License](https://img.shields.io/badge/license-MIT-green)
+
+## 功能
+
+- **全局热键取色**：`Ctrl+Alt+C` 唤起 7×7 像素放大镜，左键确认、`ESC` 取消
+- **点击不穿透**：取色期间左键被拦截（Windows 低级鼠标钩子 / Linux X11 指针抓取），不会误触下层窗口
+- **多颜色格式**：HEX / RGB / HSL / HSV / CMYK，一键复制
+- **调色板**：可视化编辑颜色，历史色板持久化
+- **系统托盘常驻**：单实例运行，最小化到托盘，后台低功耗心跳
+- **中英双语 / 明暗主题**：即时切换，配置自动保存
+
+## 构建
+
+要求 Rust **1.85+**（edition 2024）。
+
+### Windows
+
+```bash
+cargo build --release
+```
+
+### Linux (X11)
+
+系统依赖（Debian/Ubuntu/Kali）：
+
+```bash
+sudo apt install libx11-dev libxrandr-dev libxcursor-dev libxi-dev \
+  libxkbcommon-dev libwayland-dev libdbus-1-dev pkg-config
+cargo build --release
+```
+
+说明：
+- 托盘使用 D-Bus StatusNotifier（ksni）后端，Xfce/KDE 原生支持；GNOME 需安装 AppIndicator 扩展
+- `ESC` 硬件事件监听需读取 `/dev/input`（root 或 `input` 组）；无权限时自动回退轮询，功能不受影响
+- **Wayland 会话**：取色经由 XWayland，只能抓取 X 应用窗口；点击拦截不可用，自动回退轮询判定（原生支持计划中）
+
+### macOS
+
+```bash
+cargo build --release
+```
+
+> 注意：macOS 需要授予**屏幕录制权限**（系统设置 → 隐私与安全性 → 屏幕录制），否则取色结果为空。权限引导与 .app 打包完善中。
+
+## 开发
+
+```bash
+cargo check --all-targets   # 类型检查
+cargo test                  # 颜色转换单元测试
+cargo clippy --all-targets  # Lint
+```
+
+- CI：GitHub Actions 三平台（Windows / Ubuntu / macOS）check + test + clippy
+- 发布：推送 `v*` 标签自动构建四产物（Win x64 / Linux x64 / macOS arm64 / macOS x64）并附 SHA256
+- 界面字体：`assets/ui_font.ttf` 为内嵌 CJK 子集（源自 [Noto Sans CJK SC](https://github.com/notofonts/noto-cjk)，即思源黑体，SIL OFL 1.1，可自由再分发），由 `python tools/gen_font_subset.py` 生成（界面新增文案后需重新生成）；分发时需附带 `assets/OFL.txt`（release workflow 已自动打包）
+
+## 配置存储
+
+| 平台 | 路径 |
+|---|---|
+| Windows | `%APPDATA%\ChromaCraft\ColorPicker\config\settings.json` |
+| Linux | `~/.config/colorpicker/settings.json` |
+| macOS | `~/Library/Application Support/com.ChromaCraft.ColorPicker/settings.json` |
+
+## 许可
+
+本项目源码采用 [MIT License](LICENSE)。内嵌界面字体（`assets/ui_font.ttf`）为 Noto Sans CJK 子集，单独适用 [SIL OFL 1.1](assets/OFL.txt)，不在 MIT 覆盖范围内。

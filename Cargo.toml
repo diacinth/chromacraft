@@ -1,7 +1,8 @@
 [package]
-name = "rust_color_picker"
+name = "chromacraft"
 version = "0.6.0"
 edition = "2024"
+license = "MIT"
 
 [dependencies]
 # GUI 框架
@@ -19,15 +20,16 @@ directories = "6.0"
 
 # 全局快捷键与系统托盘
 global-hotkey = "0.11"
-muda = "0.22"
 
 # 单实例锁：防止双开导致双托盘图标与热键注册失败
 single-instance = "0.3"
 
-# 托盘：Linux 用 ksni（D-Bus StatusNotifier，自带工作线程）；
-# 默认 libappindicator 后端要求主线程跑 GTK 主循环，eframe/winit 不驱动它，图标根本不显示
+# 托盘与菜单：Linux 用 ksni（D-Bus StatusNotifier，自带工作线程）；
+# 默认 libappindicator 后端要求主线程跑 GTK 主循环，eframe/winit 不驱动它，图标根本不显示；
+# muda 默认特性带 gtk3，Linux 上必须关掉，否则仍拉 GTK 系统库依赖
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 tray-icon = "0.28"
+muda = "0.22"
 
 # Windows API：获取屏幕像素和鼠标全局坐标
 [target.'cfg(target_os = "windows")'.dependencies]
@@ -48,6 +50,7 @@ core-foundation = "0.10"
 # Linux 专用依赖
 [target.'cfg(target_os = "linux")'.dependencies]
 tray-icon = { version = "0.28", default-features = false, features = ["ksni"] }
+muda = { version = "0.22", default-features = false }
 x11rb = { version = "0.14", features = ["all-extensions"] }
 libc = "0.2"
 
