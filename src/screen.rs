@@ -121,10 +121,202 @@ pub mod mouse_hook {
     }
 }
 
-#[cfg(target_os = "linux")]
-use x11rb::connection::Connection;
+// Connection trait 由 x11_conn 模块内部引入；这里只需 xproto 扩展
 #[cfg(target_os = "linux")]
 use x11rb::protocol::xproto::{ConnectionExt, ImageFormat};
+
+/// 进程级复用 X11 连接：避免取色态每帧新建连接（握手开销 + fd 消耗）；
+/// 连接失败/断开时重置，下次调用自动重连（如 XWayland 重启）
+#[cfg(target_os = "linux")]
+mod x11_conn {
+    use std::sync::{Mutex, OnceLock};
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::Screen;
+    use x11rb::rust_connection::RustConnection;
+
+    static CONN: OnceLock<Mutex<Option<(RustConnection, usize)>>> = OnceLock::new();
+
+    fn state() -> &'static Mutex<Option<(RustConnection, usize)>> {
+        CONN.get_or_init(|| Mutex::new(None))
+    }
+
+    /// 在复用连接上执行查询；查询失败时丢弃连接以便下次重连
+    /// （抓图失败不触发重连：坐标有效但截屏被拒属权限问题，重连无益）
+    pub fn with_conn<T>(f: impl FnOnce(&RustConnection, &Screen) -> Option<T>) -> Option<T> {
+        let mut guard = state().lock().ok()?;
+        if guard.is_none() {
+            *guard = x11rb::connect(None).ok();
+        }
+        let (conn, screen_num) = guard.as_ref()?;
+        let screen = conn.setup().roots.get(*screen_num)?;
+        f(conn, screen)
+    }
+
+    /// 丢弃当前连接（仅错误路径使用）
+    pub fn reset() {
+        if let Ok(mut guard) = state().lock() {
+            *guard = None;
+        }
+    }
+}
+
+/// X11 取色点击拦截：取色期间主动抓取指针（grab_pointer），左键按下/抬起被独占消费，
+/// 不再穿透到下层窗口；点击坐标经事件回传（与 Windows 低级鼠标钩子方案对齐）。
+/// 仅 X11 生效；Wayland 无全局抓取能力，回退到轮询判定。
+#[cfg(target_os = "linux")]
+pub mod mouse_grab {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Mutex, OnceLock};
+    use x11rb::connection::Connection;
+    use x11rb::protocol::Event;
+    use x11rb::protocol::xproto::{ConnectionExt, EventMask, GrabMode, GrabStatus};
+
+    static GRABBED: AtomicBool = AtomicBool::new(false);
+    static CLICK: OnceLock<Mutex<Option<(i32, i32)>>> = OnceLock::new();
+    static ESC: AtomicBool = AtomicBool::new(false);
+
+    // evdev 标准键码（与 X11 keycode 无关，不受键位映射影响）
+    const KEY_ESC: u16 = 1;
+    const EV_KEY: u16 = 1;
+
+    fn click_slot() -> &'static Mutex<Option<(i32, i32)>> {
+        CLICK.get_or_init(|| Mutex::new(None))
+    }
+
+    /// ESC 硬件事件监听：直接读 /dev/input 键盘设备（需输入设备读权限，如 root/input 组）。
+    /// X11 keymap 轮询会漏掉两次采样间的短按，硬件事件不丢；无权限时静默降级回轮询
+    fn spawn_esc_listener() {
+        use std::io::Read;
+        use std::os::unix::io::AsRawFd;
+        static SPAWNED: AtomicBool = AtomicBool::new(false);
+        if SPAWNED.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir("/dev/input") else {
+            return;
+        };
+        // evdev ioctl：EVIOCGBIT(0, len) 取事件类型能力位，EVIOCGBIT(EV_KEY, len) 取键能力位
+        // 编号随 sizeof(long) 变化：64 位 len 字段 8B，32 位 4B
+        let ptr_size = std::mem::size_of::<usize>();
+        let eviocgbit = |ev: u32, len: usize| -> libc::c_ulong {
+            (2u64 << 30) as libc::c_ulong
+                | ((len as libc::c_ulong) << 16)
+                | (('E' as libc::c_ulong) << 8)
+                | (0x20 + ev) as libc::c_ulong
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !name.starts_with("event") {
+                continue;
+            }
+            let Ok(mut file) = std::fs::File::open(entry.path()) else {
+                continue;
+            };
+            // 先看设备是否支持 EV_KEY，再看是否支持 ESC 键
+            let mut ev_bits = [0u8; 8];
+            let mut key_bits = [0u8; 128];
+            let ok = unsafe {
+                libc::ioctl(file.as_raw_fd(), eviocgbit(0, ev_bits.len()), ev_bits.as_mut_ptr()) >= 0
+                    && (ev_bits[0] & (1 << EV_KEY)) != 0
+                    && libc::ioctl(file.as_raw_fd(), eviocgbit(EV_KEY as u32, key_bits.len()), key_bits.as_mut_ptr()) >= 0
+            };
+            if !ok || (key_bits[0] & (1 << KEY_ESC)) == 0 {
+                continue;
+            }
+            std::thread::spawn(move || {
+                // input_event：timeval(2*usize) + type(2B) + code(2B) + value(4B)，随平台字长自适应
+                let off = ptr_size * 2;
+                let mut buf = vec![0u8; off + 8];
+                loop {
+                    if file.read_exact(&mut buf).is_err() {
+                        break; // 设备拔出/权限变更，线程退出
+                    }
+                    let ev_type = u16::from_ne_bytes([buf[off], buf[off + 1]]);
+                    let code = u16::from_ne_bytes([buf[off + 2], buf[off + 3]]);
+                    let value = i32::from_ne_bytes([buf[off + 4], buf[off + 5], buf[off + 6], buf[off + 7]]);
+                    if ev_type == EV_KEY && code == KEY_ESC && value == 1 {
+                        ESC.store(true, Ordering::SeqCst);
+                    }
+                }
+            });
+        }
+    }
+
+    /// 取回并清除 ESC 按下标记（硬件事件通道）
+    pub fn take_esc() -> bool {
+        ESC.swap(false, Ordering::SeqCst)
+    }
+
+    /// 取色开始/取色态每帧调用（幂等）：未抓取则尝试抓取指针与键盘
+    /// 键盘一并抓取：ESC 经全局 keymap 轮询仍可检测，但不会泄漏给下层应用
+    pub fn start() {
+        if GRABBED.load(Ordering::SeqCst) {
+            return;
+        }
+        spawn_esc_listener();
+        let ok = super::x11_conn::with_conn(|conn, screen| {
+            let mask = EventMask::BUTTON_PRESS | EventMask::BUTTON_RELEASE;
+            let pointer_ok = conn
+                .grab_pointer(false, screen.root, mask, GrabMode::ASYNC, GrabMode::ASYNC, x11rb::NONE, x11rb::NONE, x11rb::CURRENT_TIME)
+                .ok()?
+                .reply()
+                .map(|r| r.status == GrabStatus::SUCCESS)
+                .unwrap_or(false);
+            if !pointer_ok {
+                return Some(false);
+            }
+            // 键盘抓取失败不影响指针拦截，仅 ESC 会照常下发
+            let _ = conn.grab_keyboard(false, screen.root, x11rb::CURRENT_TIME, GrabMode::ASYNC, GrabMode::ASYNC);
+            Some(true)
+        })
+        .unwrap_or(false);
+        if ok {
+            // 清掉上一轮残留点击，避免本次取色误触发
+            if let Ok(mut slot) = click_slot().lock() {
+                *slot = None;
+            }
+            GRABBED.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// 抓取是否生效（未生效时 UI 回退到轮询判定，保证能取色）
+    pub fn is_active() -> bool {
+        GRABBED.load(Ordering::SeqCst)
+    }
+
+    /// 取色结束（确认/ESC 取消）时调用：释放抓取并丢弃残留点击
+    pub fn stop() {
+        ESC.store(false, Ordering::SeqCst);
+        if GRABBED.swap(false, Ordering::SeqCst) {
+            let _ = super::x11_conn::with_conn(|conn, _screen| {
+                let _ = conn.ungrab_pointer(x11rb::CURRENT_TIME);
+                let _ = conn.ungrab_keyboard(x11rb::CURRENT_TIME);
+                let _ = conn.flush();
+                Some(())
+            });
+        }
+        if let Ok(mut slot) = click_slot().lock() {
+            *slot = None;
+        }
+    }
+
+    /// 非阻塞取回被拦截的左键点击坐标（顺带消费全部积压事件）
+    pub fn try_recv_click() -> Option<(i32, i32)> {
+        let _ = super::x11_conn::with_conn(|conn, _screen| {
+            while let Ok(Some(event)) = conn.poll_for_event() {
+                if let Event::ButtonPress(press) = event {
+                    if press.detail == 1 {
+                        if let Ok(mut slot) = click_slot().lock() {
+                            *slot = Some((press.root_x as i32, press.root_y as i32));
+                        }
+                    }
+                }
+            }
+            Some(())
+        });
+        click_slot().lock().ok()?.take()
+    }
+}
 
 #[cfg(target_os = "macos")]
 #[link(name = "CoreGraphics", kind = "framework")]
@@ -176,15 +368,11 @@ impl ScreenTracker {
 
         #[cfg(target_os = "linux")]
         {
-            if let Ok((conn, screen_num)) = x11rb::connect(None) {
-                let screen = &conn.setup().roots[screen_num];
-                if let Ok(cookie) = conn.query_pointer(screen.root) {
-                    if let Ok(reply) = cookie.reply() {
-                        return (reply.root_x as i32, reply.root_y as i32);
-                    }
-                }
-            }
-            (0, 0)
+            x11_conn::with_conn(|conn, screen| {
+                let reply = conn.query_pointer(screen.root).ok()?.reply().ok()?;
+                Some((reply.root_x as i32, reply.root_y as i32))
+            })
+            .unwrap_or((0, 0))
         }
 
         #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
@@ -325,49 +513,49 @@ impl ScreenTracker {
 
         #[cfg(target_os = "linux")]
         {
-            if let Ok((conn, screen_num)) = x11rb::connect(None) {
-                let screen = &conn.setup().roots[screen_num];
-                if let Ok(cookie) = conn.query_pointer(screen.root) {
-                    if let Ok(reply) = cookie.reply() {
-                        let cx = reply.root_x as i32;
-                        let cy = reply.root_y as i32;
+            let captured = x11_conn::with_conn(|conn, screen| {
+                let reply = match conn.query_pointer(screen.root).ok().and_then(|c| c.reply().ok()) {
+                    Some(r) => r,
+                    None => {
+                        // 指针查询失败视为连接异常，重置后下次重连
+                        x11_conn::reset();
+                        return None;
+                    }
+                };
+                let cx = reply.root_x as i32;
+                let cy = reply.root_y as i32;
 
-                        let capture_x = (cx - radius).max(0) as i16;
-                        let capture_y = (cy - radius).max(0) as i16;
-                        let w = size as u16;
-                        let h = size as u16;
+                let capture_x = (cx - radius).max(0) as i16;
+                let capture_y = (cy - radius).max(0) as i16;
+                let w = size as u16;
+                let h = size as u16;
 
-                        // 从 Root Window 抓取局部像素矩形
-                        if let Ok(img_cookie) = conn.get_image(
-                            ImageFormat::Z_PIXMAP,
-                            screen.root,
-                            capture_x,
-                            capture_y,
-                            w,
-                            h,
-                            !0,
-                        ) {
-                            if let Ok(img_reply) = img_cookie.reply() {
-                                let data = &img_reply.data;
-                                // X11 ZPixmap 32 位通常为 BGRA / BGR0 排布
-                                for row in 0..size {
-                                    for col in 0..size {
-                                        let idx = (row * size + col) * 4;
-                                        if idx + 2 < data.len() {
-                                            let b = data[idx];
-                                            let g = data[idx + 1];
-                                            let r = data[idx + 2];
-                                            matrix[row][col] = ColorModel::new(r, g, b);
-                                        }
-                                    }
-                                }
-                            }
+                // 从 Root Window 抓取局部像素矩形
+                let img_reply = conn
+                    .get_image(ImageFormat::Z_PIXMAP, screen.root, capture_x, capture_y, w, h, !0)
+                    .ok()?
+                    .reply()
+                    .ok()?;
+                let data = &img_reply.data;
+                // X11 ZPixmap 32 位通常为 BGRA / BGR0 排布
+                for row in 0..size {
+                    for col in 0..size {
+                        let idx = (row * size + col) * 4;
+                        if idx + 2 < data.len() {
+                            let b = data[idx];
+                            let g = data[idx + 1];
+                            let r = data[idx + 2];
+                            matrix[row][col] = ColorModel::new(r, g, b);
                         }
-                        return (cx, cy, matrix);
                     }
                 }
-            }
-            return (0, 0, matrix);
+
+                // 注意：不能在此排空事件队列！抓取到的 ButtonPress 由
+                // mouse_grab::try_recv_click 消费，提前 drain 会把点击事件清掉导致无法取色
+                Some((cx, cy))
+            });
+            let (cx, cy) = captured.unwrap_or((0, 0));
+            return (cx, cy, matrix);
         }
 
         #[allow(unreachable_code)]
@@ -398,16 +586,12 @@ impl ScreenTracker {
 
         #[cfg(target_os = "linux")]
         {
-            if let Ok((conn, screen_num)) = x11rb::connect(None) {
-                let screen = &conn.setup().roots[screen_num];
-                if let Ok(cookie) = conn.query_pointer(screen.root) {
-                    if let Ok(reply) = cookie.reply() {
-                        // X11 mask: Button1Mask 为 (1 << 8)，表示鼠标左键被按下
-                        return (reply.mask.bits() & (1 << 8)) != 0;
-                    }
-                }
-            }
-            false
+            x11_conn::with_conn(|conn, screen| {
+                let reply = conn.query_pointer(screen.root).ok()?.reply().ok()?;
+                // X11 mask: Button1Mask 为 (1 << 8)，表示鼠标左键被按下
+                Some((reply.mask.bits() & (1 << 8)) != 0)
+            })
+            .unwrap_or(false)
         }
 
         #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
@@ -431,18 +615,15 @@ impl ScreenTracker {
 
         #[cfg(target_os = "linux")]
         {
-            if let Ok((conn, _)) = x11rb::connect(None) {
-                if let Ok(cookie) = conn.query_keymap() {
-                    if let Ok(reply) = cookie.reply() {
-                        // X11 标准 Escape 键对应的 KeyCode 通常是 9
-                        // keymap 中第 9 位位于 keys[1] 的最低位 (9 / 8 = 1, 9 % 8 = 1)
-                        let byte_index = 9 / 8;
-                        let bit_index = 9 % 8;
-                        return (reply.keys[byte_index] & (1 << bit_index)) != 0;
-                    }
-                }
-            }
-            false
+            x11_conn::with_conn(|conn, _screen| {
+                let reply = conn.query_keymap().ok()?.reply().ok()?;
+                // X11 标准 Escape 键对应的 KeyCode 通常是 9
+                // keymap 中第 9 位位于 keys[1] 的最低位 (9 / 8 = 1, 9 % 8 = 1)
+                let byte_index = 9 / 8;
+                let bit_index = 9 % 8;
+                Some((reply.keys[byte_index] & (1 << bit_index)) != 0)
+            })
+            .unwrap_or(false)
         }
 
         #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]

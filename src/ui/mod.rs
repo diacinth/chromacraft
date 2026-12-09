@@ -12,15 +12,16 @@ use eframe::egui::Pos2;
 /// - `offset`: 窗口距离鼠标指针的默认外边距（如 20.0）
 pub fn calculate_safe_window_pos(
     cursor: (i32, i32),
-    win_size: (f32, f32),
+    #[cfg_attr(not(target_os = "windows"), allow(unused_variables))] win_size: (f32, f32),
     _screen_size: (f32, f32),
     offset: f32,
 ) -> Pos2 {
     let (cx, cy) = (cursor.0 as f32, cursor.1 as f32);
-    let (w, h) = win_size;
 
     #[cfg(target_os = "windows")]
     unsafe {
+        // 窗口尺寸仅 Windows 分支的边界翻转/Clamp 需要
+        let (w, h) = win_size;
         use windows_sys::Win32::Graphics::Gdi::{
             GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
         };

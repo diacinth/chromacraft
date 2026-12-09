@@ -9,6 +9,14 @@ use eframe::egui::{
 
 pub fn render_loupe_view(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeColors) {
     let ctx = ui.ctx().clone();
+
+    // 窗口隐藏（初始取色态按 ESC 退回托盘）时直接返回：
+    // 绝不能重装钩子/重新抓取指针，否则后台吞掉全局键鼠导致桌面假死；
+    // 也不发 request_repaint，让心跳降频在后台真正生效
+    if !app.window_visible {
+        return;
+    }
+
     ctx.request_repaint();
 
     // 取色态下确保钩子已安装（幂等）：覆盖首次启动、详情窗取色按钮等
@@ -19,8 +27,10 @@ pub fn render_loupe_view(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeCol
         let hook_ready = crate::screen::mouse_hook::is_active();
         ctx.send_viewport_cmd(ViewportCommand::MousePassthrough(hook_ready));
     }
-    #[cfg(not(target_os = "windows"))]
-    ctx.send_viewport_cmd(ViewportCommand::MousePassthrough(true));
+    // 非 Windows：不启用窗口穿透（X11 穿透恢复后输入永久失效），
+    // 改用 X11 主动抓取拦截左键，点击不会下发到下层窗口（同 Windows 钩子方案）
+    #[cfg(target_os = "linux")]
+    crate::screen::mouse_grab::start();
 
     // 1. ESC 检测
     if check_escape(app, ui, &ctx) {
@@ -65,10 +75,19 @@ pub fn render_loupe_view(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeCol
 
 fn check_escape(app: &mut ChromaApp, ui: &mut egui::Ui, ctx: &egui::Context) -> bool {
     let egui_esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
-    if ScreenTracker::is_escape_pressed() || egui_esc {
+    // Linux：优先用 evdev 硬件事件（不丢短按），keymap 轮询仅作无权限时的回退
+    #[cfg(target_os = "linux")]
+    let global_esc = crate::screen::mouse_grab::take_esc() || ScreenTracker::is_escape_pressed();
+    #[cfg(not(target_os = "linux"))]
+    let global_esc = ScreenTracker::is_escape_pressed();
+    if global_esc || egui_esc {
         #[cfg(target_os = "windows")]
-        crate::screen::mouse_hook::stop();
-        ctx.send_viewport_cmd(ViewportCommand::MousePassthrough(false));
+        {
+            crate::screen::mouse_hook::stop();
+            ctx.send_viewport_cmd(ViewportCommand::MousePassthrough(false));
+        }
+        #[cfg(target_os = "linux")]
+        crate::screen::mouse_grab::stop();
         if app.initial_launch {
             ctx.send_viewport_cmd(ViewportCommand::Visible(false));
             app.window_visible = false;
@@ -152,7 +171,7 @@ fn draw_color_footer(ui: &mut egui::Ui, color: ColorModel, is_dark: bool, theme:
 
 fn check_color_picked(
     app: &mut ChromaApp,
-    _ui: &mut egui::Ui,
+    ui: &mut egui::Ui,
     center_color: ColorModel,
     cursor: (i32, i32),
     screen_size: (f32, f32),
@@ -174,18 +193,36 @@ fn check_color_picked(
         } else if !crate::screen::mouse_hook::is_active() {
             // 钩子安装中/失败的回退判定（此时未开穿透，行为同旧版）
             ScreenTracker::is_left_clicked()
-                || _ui.input(|i| i.pointer.primary_clicked() || i.pointer.any_click())
+                || ui.input(|i| i.pointer.primary_clicked() || i.pointer.any_click())
         } else {
             false
         }
     };
 
-    // 其他平台：保留原有全局轮询 + egui 点击判定
+    // 其他平台：Linux 优先消费抓取拦截的左键（不穿透）；抓取未生效（如 Wayland）回退轮询
     #[cfg(not(target_os = "windows"))]
     let clicked = {
-        let global_clicked = is_ready && ScreenTracker::is_left_clicked();
-        let egui_clicked = ui.input(|i| i.pointer.primary_clicked() || i.pointer.any_click());
-        global_clicked || egui_clicked
+        #[cfg(target_os = "linux")]
+        {
+            let grab_click = crate::screen::mouse_grab::try_recv_click();
+            if !is_ready {
+                // 启动保护期内的点击直接丢弃
+                false
+            } else if grab_click.is_some() {
+                true
+            } else if !crate::screen::mouse_grab::is_active() {
+                ScreenTracker::is_left_clicked()
+                    || ui.input(|i| i.pointer.primary_clicked() || i.pointer.any_click())
+            } else {
+                false
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let global_clicked = is_ready && ScreenTracker::is_left_clicked();
+            let egui_clicked = ui.input(|i| i.pointer.primary_clicked() || i.pointer.any_click());
+            global_clicked || egui_clicked
+        }
     };
 
     if clicked {
@@ -194,6 +231,8 @@ fn check_color_picked(
             crate::screen::mouse_hook::stop();
             ctx.send_viewport_cmd(ViewportCommand::MousePassthrough(false));
         }
+        #[cfg(target_os = "linux")]
+        crate::screen::mouse_grab::stop();
         app.set_color(center_color);
         app.initial_launch = false;
         app.mode = AppMode::Detail;

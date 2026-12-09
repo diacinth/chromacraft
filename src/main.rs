@@ -20,9 +20,6 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 use tray_icon::{Icon as TrayIconImage, TrayIconBuilder};
 
-#[cfg(target_os = "linux")]
-use gtk::glib;
-
 // 托盘指令原子同步：0 无, 1 显示主界面, 2 开启取色, 3 请求优雅退出
 pub static PENDING_TRAY_ACTION: AtomicU8 = AtomicU8::new(0);
 
@@ -90,26 +87,13 @@ fn main() -> Result<(), eframe::Error> {
 
     let icon_data = load_custom_icon().unwrap_or_else(|| Arc::new(icon::generate_app_icon()));
 
+    // Linux 降噪：托盘已改用 ksni（D-Bus）后端，不再依赖 GTK 主循环
     #[cfg(target_os = "linux")]
     {
         unsafe {
             std::env::set_var("LIBGL_DEBUG", "quiet");
             std::env::set_var("EGL_LOG_LEVEL", "fatal");
         }
-        if let Err(e) = gtk::init() {
-            eprintln!("Failed to initialize GTK: {:?}", e);
-        }
-        glib::log_set_default_handler(|domain, level, message| {
-            if let Some(dom) = domain {
-                if dom.contains("libayatana-appindicator") {
-                    return;
-                }
-            }
-            if message.contains("libayatana-appindicator") {
-                return;
-            }
-            glib::log_default_handler(domain, level, Some(message));
-        });
     }
 
     // 1. 初始化系统托盘菜单（文案随配置语言，启动后由 sync_tray_menu_texts 同步）

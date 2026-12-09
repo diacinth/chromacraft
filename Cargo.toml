@@ -19,11 +19,15 @@ directories = "6.0"
 
 # 全局快捷键与系统托盘
 global-hotkey = "0.11"
-tray-icon = "0.28"
 muda = "0.22"
 
 # 单实例锁：防止双开导致双托盘图标与热键注册失败
 single-instance = "0.3"
+
+# 托盘：Linux 用 ksni（D-Bus StatusNotifier，自带工作线程）；
+# 默认 libappindicator 后端要求主线程跑 GTK 主循环，eframe/winit 不驱动它，图标根本不显示
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+tray-icon = "0.28"
 
 # Windows API：获取屏幕像素和鼠标全局坐标
 [target.'cfg(target_os = "windows")'.dependencies]
@@ -43,8 +47,9 @@ core-foundation = "0.10"
 
 # Linux 专用依赖
 [target.'cfg(target_os = "linux")'.dependencies]
+tray-icon = { version = "0.28", default-features = false, features = ["ksni"] }
 x11rb = { version = "0.14", features = ["all-extensions"] }
-gtk = "0.19"
+libc = "0.2"
 
 [build-dependencies]
 [target.'cfg(target_os = "windows")'.build-dependencies]

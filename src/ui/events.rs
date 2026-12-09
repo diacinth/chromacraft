@@ -9,7 +9,8 @@ use std::time::Duration;
 use tray_icon::TrayIconEvent;
 
 pub fn handle_system_events(app: &mut ChromaApp, ctx: &egui::Context) {
-    // 心跳保底：窗口可见时 50ms；藏进托盘/最小化时放宽到 500ms，降低后台功耗
+    // 心跳保底：前台 50ms（取色态由 loupe 每帧 request_repaint 保证跟手）；
+    // 藏进托盘/最小化时放宽到 500ms，降低后台功耗
     // （托盘/热键事件均通过 request_repaint 主动唤醒，不受降频影响）
     let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
     let heartbeat = if app.window_visible && !minimized { 50 } else { 500 };
@@ -71,6 +72,9 @@ fn start_picking_mode(app: &mut ChromaApp, ctx: &egui::Context) {
     // 安装低级鼠标钩子：取色期间拦截左键，避免点击穿透激活下层窗口
     #[cfg(target_os = "windows")]
     crate::screen::mouse_hook::start();
+    // Linux：X11 主动抓取拦截左键（同目的，Wayland 下自动回退轮询）
+    #[cfg(target_os = "linux")]
+    crate::screen::mouse_grab::start();
 
     let (mouse_x, mouse_y) = ScreenTracker::get_cursor_pos();
     let loupe_size = (126.0, 152.0);
@@ -101,11 +105,15 @@ fn start_picking_mode(app: &mut ChromaApp, ctx: &egui::Context) {
 }
 
 fn open_detail_window(app: &mut ChromaApp, ctx: &egui::Context) {
-    // 若从取色状态直接切回主界面，确保钩子卸载、穿透关闭
+    // 若从取色状态直接切回主界面，确保钩子/抓取卸载、穿透关闭
     if app.mode == AppMode::Picking {
         #[cfg(target_os = "windows")]
-        crate::screen::mouse_hook::stop();
-        ctx.send_viewport_cmd(ViewportCommand::MousePassthrough(false));
+        {
+            crate::screen::mouse_hook::stop();
+            ctx.send_viewport_cmd(ViewportCommand::MousePassthrough(false));
+        }
+        #[cfg(target_os = "linux")]
+        crate::screen::mouse_grab::stop();
     }
     app.mode = AppMode::Detail;
     ctx.send_viewport_cmd(ViewportCommand::InnerSize(app.detail_window_size()));
