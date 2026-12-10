@@ -55,6 +55,7 @@ pub struct Strings {
     pub perm_screen_title: &'static str,
     pub perm_screen_hint: &'static str,
     pub perm_screen_btn: &'static str,
+    pub capture_failed: &'static str,
 }
 
 pub fn get_text(lang: Language) -> Strings {
@@ -100,6 +101,7 @@ pub fn get_text(lang: Language) -> Strings {
             perm_screen_title: "⚠ 未获得屏幕录制权限，取色结果不正确",
             perm_screen_hint: "授权后需重新启动应用才能生效",
             perm_screen_btn: "去授权",
+            capture_failed: "⚠ 屏幕抓取失败",
         },
         Language::En => Strings {
             app_name: "ChromaCraft Color Picker",
@@ -142,6 +144,7 @@ pub fn get_text(lang: Language) -> Strings {
             perm_screen_title: "⚠ Screen Recording permission required for accurate picking",
             perm_screen_hint: "Relaunch the app after granting access",
             perm_screen_btn: "Grant",
+            capture_failed: "⚠ Screen capture failed",
         },
     }
 }

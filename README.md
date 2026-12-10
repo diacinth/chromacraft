@@ -4,6 +4,12 @@
 
 ![Rust](https://img.shields.io/badge/Rust-1.85%2B-orange) ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-blue) ![License](https://img.shields.io/badge/license-MIT-green)
 
+## 截图
+
+| 像素级取色 | 多格式色值 | 调色板编辑 |
+|:---:|:---:|:---:|
+| ![放大镜取色](docs/screenshots/loupe.png) | ![详情面板](docs/screenshots/detail.png) | ![调色板](docs/screenshots/palette.png) |
+
 ## 功能
 
 - **全局热键取色**：`Ctrl+Alt+C` 唤起 7×7 像素放大镜，左键确认、`ESC` 取消

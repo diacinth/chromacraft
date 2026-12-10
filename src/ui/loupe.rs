@@ -49,10 +49,15 @@ pub fn render_loupe_view(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeCol
         return;
     }
 
-    // 2. 抓取屏幕像素
-    let (mouse_x, mouse_y, matrix) = ScreenTracker::get_cursor_pixel_matrix(3);
-    let center_color = matrix[3][3];
-    app.current_color = center_color;
+    // 2. 抓取屏幕像素；失败（锁屏/安全桌面/连接异常）时保留上一帧颜色，
+    // 绘制警示覆盖层并禁止确认，避免把垃圾数据当取色结果
+    let (mouse_x, mouse_y, matrix, capture_ok) = ScreenTracker::get_cursor_pixel_matrix(3);
+    let center_color = if capture_ok {
+        app.current_color = matrix[3][3];
+        matrix[3][3]
+    } else {
+        app.current_color
+    };
 
     // 3. 悬浮窗位置智能同步（支持屏幕边缘翻转保护）
     let screen_size = ctx.input(|i| {
@@ -80,9 +85,28 @@ pub fn render_loupe_view(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeCol
     draw_loupe_container(ui, theme);
     draw_pixel_grid(ui, &matrix, theme);
     draw_color_footer(ui, center_color, app.is_dark_mode(), theme);
+    if !capture_ok {
+        draw_capture_warning(ui, app);
+        return;
+    }
 
     // 5. 点击确认判定（附带主面板弹出防出界计算）
     check_color_picked(app, ui, center_color, (mouse_x, mouse_y), screen_size, &ctx);
+}
+
+/// 抓取失败时覆盖在放大镜上的警示条（绘制在最后，盖住网格与色值）
+fn draw_capture_warning(ui: &mut egui::Ui, app: &ChromaApp) {
+    let rect = ui.max_rect();
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(10), Color32::from_black_alpha(170));
+    let t = crate::i18n::get_text(app.lang);
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        t.capture_failed,
+        egui::FontId::proportional(12.0),
+        Color32::from_rgb(255, 170, 60),
+    );
 }
 
 fn check_escape(app: &mut ChromaApp, ui: &mut egui::Ui, ctx: &egui::Context) -> bool {

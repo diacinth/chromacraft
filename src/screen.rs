@@ -353,7 +353,7 @@ pub struct ScreenTracker;
 impl ScreenTracker {
     #[allow(dead_code)]
     pub fn get_cursor_pixel() -> (i32, i32, ColorModel) {
-        let (x, y, matrix) = Self::get_cursor_pixel_matrix(0);
+        let (x, y, matrix, _) = Self::get_cursor_pixel_matrix(0);
         (x, y, matrix[0][0])
     }
 
@@ -396,8 +396,8 @@ impl ScreenTracker {
         (0, 0)
     }
 
-    /// 高性能局部屏幕像素抓取
-    pub fn get_cursor_pixel_matrix(radius: i32) -> (i32, i32, Vec<Vec<ColorModel>>) {
+    /// 高性能局部屏幕像素抓取；末位返回抓取是否成功（失败时矩阵为全黑占位，不可作为取色结果）
+    pub fn get_cursor_pixel_matrix(radius: i32) -> (i32, i32, Vec<Vec<ColorModel>>, bool) {
         let size = (radius * 2 + 1) as usize;
         let mut matrix = vec![vec![ColorModel::new(0, 0, 0); size]; size];
 
@@ -414,6 +414,7 @@ impl ScreenTracker {
             let mut point = POINT { x: 0, y: 0 };
             GetCursorPos(&mut point);
             let (cx, cy) = (point.x, point.y);
+            let mut ok = false;
 
             let screen_dc = GetDC(std::ptr::null_mut());
             if !screen_dc.is_null() {
@@ -423,7 +424,7 @@ impl ScreenTracker {
                 if !mem_dc.is_null() && !mem_bitmap.is_null() {
                     let old_bitmap = windows_sys::Win32::Graphics::Gdi::SelectObject(mem_dc, mem_bitmap);
 
-                    BitBlt(
+                    let blit_ok = BitBlt(
                         mem_dc,
                         0,
                         0,
@@ -433,7 +434,7 @@ impl ScreenTracker {
                         cx - radius,
                         cy - radius,
                         SRCCOPY,
-                    );
+                    ) != 0;
 
                     let mut bmi = BITMAPINFO {
                         bmiHeader: BITMAPINFOHEADER {
@@ -458,24 +459,33 @@ impl ScreenTracker {
                     };
 
                     let mut buf = vec![0u8; size * size * 4];
-                    GetDIBits(
-                        mem_dc,
-                        mem_bitmap,
-                        0,
-                        size as u32,
-                        buf.as_mut_ptr() as _,
-                        &mut bmi,
-                        DIB_RGB_COLORS,
-                    );
+                    // GetDIBits 成功时返回扫描行数；BitBlt 失败（如锁屏/安全桌面）时
+                    // 位图内容未定义，不能把垃圾数据当取色结果
+                    let lines = if blit_ok {
+                        GetDIBits(
+                            mem_dc,
+                            mem_bitmap,
+                            0,
+                            size as u32,
+                            buf.as_mut_ptr() as _,
+                            &mut bmi,
+                            DIB_RGB_COLORS,
+                        )
+                    } else {
+                        0
+                    };
+                    ok = lines == size as i32;
 
-                    for (row, matrix_row) in matrix.iter_mut().enumerate() {
-                        for (col, cell) in matrix_row.iter_mut().enumerate() {
-                            let idx = (row * size + col) * 4;
-                            if idx + 2 < buf.len() {
-                                let b = buf[idx];
-                                let g = buf[idx + 1];
-                                let r = buf[idx + 2];
-                                *cell = ColorModel::new(r, g, b);
+                    if ok {
+                        for (row, matrix_row) in matrix.iter_mut().enumerate() {
+                            for (col, cell) in matrix_row.iter_mut().enumerate() {
+                                let idx = (row * size + col) * 4;
+                                if idx + 2 < buf.len() {
+                                    let b = buf[idx];
+                                    let g = buf[idx + 1];
+                                    let r = buf[idx + 2];
+                                    *cell = ColorModel::new(r, g, b);
+                                }
                             }
                         }
                     }
@@ -487,7 +497,7 @@ impl ScreenTracker {
                 ReleaseDC(std::ptr::null_mut(), screen_dc);
             }
 
-            return (cx, cy, matrix);
+            return (cx, cy, matrix, ok);
         }
 
         #[cfg(target_os = "macos")]
@@ -528,8 +538,9 @@ impl ScreenTracker {
                         }
                     }
                 }
+                return (cx, cy, matrix, true);
             }
-            return (cx, cy, matrix);
+            return (cx, cy, matrix, false);
         }
 
         #[cfg(target_os = "linux")]
@@ -573,14 +584,14 @@ impl ScreenTracker {
 
                 // 注意：不能在此排空事件队列！抓取到的 ButtonPress 由
                 // mouse_grab::try_recv_click 消费，提前 drain 会把点击事件清掉导致无法取色
-                Some((cx, cy))
+                Some((cx, cy, true))
             });
-            let (cx, cy) = captured.unwrap_or((0, 0));
-            return (cx, cy, matrix);
+            let (cx, cy, ok) = captured.unwrap_or((0, 0, false));
+            return (cx, cy, matrix, ok);
         }
 
         #[allow(unreachable_code)]
-        (0, 0, matrix)
+        (0, 0, matrix, false)
     }
 
     /// 检测鼠标左键是否处于按下状态（Windows 取色已改用低级鼠标钩子拦截，仅其他平台使用）
