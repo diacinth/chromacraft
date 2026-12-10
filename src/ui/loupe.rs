@@ -17,6 +17,18 @@ pub fn render_loupe_view(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeCol
         return;
     }
 
+    // macOS 未获屏幕录制权限：截到的只是壁纸，取色必然错误。
+    // 不进入取色态（不装钩子），退回详情页展示授权引导横幅
+    #[cfg(target_os = "macos")]
+    if !crate::screen::screen_capture_permission::is_granted() {
+        app.mode = AppMode::Detail;
+        app.window_visible = true;
+        ctx.send_viewport_cmd(ViewportCommand::InnerSize(app.detail_window_size()));
+        ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(ViewportCommand::Focus);
+        return;
+    }
+
     ctx.request_repaint();
 
     // 取色态下确保钩子已安装（幂等）：覆盖首次启动、详情窗取色按钮等

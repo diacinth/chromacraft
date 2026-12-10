@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleName</key>
+	<string>ChromaCraft</string>
+	<key>CFBundleDisplayName</key>
+	<string>ChromaCraft Color Picker</string>
+	<key>CFBundleIdentifier</key>
+	<string>com.ChromaCraft.ColorPicker</string>
+	<key>CFBundleVersion</key>
+	<string>0.6.0</string>
+	<key>CFBundleShortVersionString</key>
+	<string>0.6.0</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleExecutable</key>
+	<string>chromacraft</string>
+	<key>CFBundleIconFile</key>
+	<string>icon</string>
+	<!-- Retina 高分屏渲染 -->
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<!-- 托盘常驻工具：不占 Dock、不出现在 Cmd+Tab 切换器 -->
+	<key>LSUIElement</key>
+	<true/>
+	<key>LSMinimumSystemVersion</key>
+	<string>10.15</string>
+	<!-- 屏幕录制权限：取色依赖 CGDisplay 截屏，未授权时只能截到壁纸 -->
+	<key>NSScreenCaptureUsageDescription</key>
+	<string>ChromaCraft needs Screen Recording access to read the pixel color under the cursor. / 炫彩取色器需要屏幕录制权限来读取光标下的像素颜色。</string>
+</dict>
+</plist>

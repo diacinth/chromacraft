@@ -127,7 +127,7 @@ use x11rb::protocol::xproto::{ConnectionExt, ImageFormat};
 /// 进程级复用 X11 连接：避免取色态每帧新建连接（握手开销 + fd 消耗）；
 /// 连接失败/断开时重置，下次调用自动重连（如 XWayland 重启）
 #[cfg(target_os = "linux")]
-mod x11_conn {
+pub(crate) mod x11_conn {
     use std::sync::{Mutex, OnceLock};
     use x11rb::connection::Connection;
     use x11rb::protocol::xproto::Screen;
@@ -327,6 +327,25 @@ unsafe extern "C" {
         state_id: core_graphics::event_source::CGEventSourceStateID,
         key: core_graphics::event::CGKeyCode,
     ) -> bool;
+    // 屏幕录制权限（macOS 10.15+）：未授权时 CGDisplay::screenshot 只能截到壁纸
+    fn CGPreflightScreenCaptureAccess() -> bool;
+    fn CGRequestScreenCaptureAccess() -> bool;
+}
+
+/// 屏幕录制权限检测与引导（仅 macOS 需要，其它平台无此概念）
+#[cfg(target_os = "macos")]
+pub mod screen_capture_permission {
+    /// 是否已授权；结果缓存（授权后系统要求重启应用，运行期不会变化）
+    pub fn is_granted() -> bool {
+        use std::sync::OnceLock;
+        static GRANTED: OnceLock<bool> = OnceLock::new();
+        *GRANTED.get_or_init(|| unsafe { super::CGPreflightScreenCaptureAccess() })
+    }
+
+    /// 触发系统授权弹窗并打开系统设置引导；返回当前是否已授权
+    pub fn request() -> bool {
+        unsafe { super::CGRequestScreenCaptureAccess() }
+    }
 }
 
 pub struct ScreenTracker;
@@ -485,6 +504,8 @@ impl ScreenTracker {
                 .unwrap_or(CGPoint::new(0.0, 0.0));
             let (cx, cy) = (loc.x as i32, loc.y as i32);
 
+            // CGEvent 坐标是全局 point；CGDisplay::screenshot 同样按 point 取矩形，
+            // 但返回的 CGImage 是物理像素（Retina 2x），需按实际图像宽度换算步长
             let side = size as f64;
             let rect = CGRect::new(
                 &CGPoint::new((cx - radius) as f64, (cy - radius) as f64),
@@ -494,12 +515,14 @@ impl ScreenTracker {
             if let Some(image) = CGDisplay::screenshot(rect, 0, 0, 0) {
                 let data = image.data();
                 let bytes = data.bytes();
-                let bytes_per_row = image.bytes_per_row();
                 let bytes_per_pixel = image.bits_per_pixel() / 8;
+                let pixel_scale = (image.width() / size).max(1);
+                let bytes_per_row = image.bytes_per_row();
 
                 for (row, matrix_row) in matrix.iter_mut().enumerate() {
                     for (col, cell) in matrix_row.iter_mut().enumerate() {
-                        let offset = row * bytes_per_row + col * bytes_per_pixel;
+                        let offset = row * pixel_scale * bytes_per_row
+                            + col * pixel_scale * bytes_per_pixel;
                         if offset + 2 < bytes.len() {
                             *cell = ColorModel::new(bytes[offset + 2], bytes[offset + 1], bytes[offset]);
                         }

@@ -53,7 +53,28 @@ jobs:
       - name: Build release
         run: cargo build --release --locked --target ${{ matrix.target }}
 
+      - name: Package (macOS .app)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          APP="dist/${{ matrix.artifact }}/ChromaCraft.app"
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+          cp "target/${{ matrix.target }}/release/${{ matrix.binary }}" "$APP/Contents/MacOS/chromacraft"
+          cp assets/macos/Info.plist "$APP/Contents/Info.plist"
+          cp assets/icon.icns "$APP/Contents/Resources/icon.icns"
+          cp assets/OFL.txt "dist/${{ matrix.artifact }}/OFL.txt"
+          if [ -f LICENSE ]; then cp LICENSE "dist/${{ matrix.artifact }}/LICENSE"; fi
+          # 同步 bundle 版本号与 Cargo.toml，避免发布时忘记手改 plist
+          VER=$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)"/\1/')
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $VER" "$APP/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VER" "$APP/Contents/Info.plist"
+          # 未签名分发：ad-hoc 签名避免 Apple Silicon 上直接报“已损坏”
+          codesign --force --sign - "$APP"
+          # ditto 保留 .app 目录结构与符号链接（zip 命令会破坏 bundle）
+          ditto -c -k --keepParent "$APP" "dist/${{ matrix.artifact }}.zip"
+
       - name: Package (zip)
+        if: runner.os != 'macOS'
         shell: pwsh
         run: |
           $stage = "dist/${{ matrix.artifact }}"

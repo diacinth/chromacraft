@@ -30,6 +30,7 @@ pub fn render_detail_view(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeCo
                     render_history_dots(app, ui);
                     ui.add_space(6.0);
                     render_color_cards_and_strip(app, ui, theme);
+                    render_permission_banner(app, ui);
                     render_toast(app, ui);
                 });
             });
@@ -651,6 +652,36 @@ fn render_copy_button(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeColors
         }
         let t = get_text(app.lang);
         app.toast_msg = Some((format!("{} ({})", t.copied, text_val), std::time::Instant::now()));
+    }
+}
+
+/// macOS 未获屏幕录制权限时的引导横幅（其它平台编译为空）
+fn render_permission_banner(app: &mut ChromaApp, ui: &mut egui::Ui) {
+    #[cfg(target_os = "macos")]
+    if !crate::screen::screen_capture_permission::is_granted() {
+        let t = get_text(app.lang);
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.add_space(14.0);
+            ui.vertical(|ui| {
+                ui.label(
+                    RichText::new(t.perm_screen_title)
+                        .color(Color32::from_rgb(230, 120, 40))
+                        .strong()
+                        .size(12.0),
+                );
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(t.perm_screen_hint).size(11.0).weak());
+                    if ui.small_button(t.perm_screen_btn).clicked() {
+                        crate::screen::screen_capture_permission::request();
+                    }
+                });
+            });
+        });
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (app, ui);
     }
 }
 

@@ -46,6 +46,8 @@ pub struct ChromaApp {
     pub current_color: ColorModel,
     pub history: VecDeque<ColorModel>,
     pub lang: Language,
+    // 已同步到系统窗口标题的语言（任务栏按钮悬浮文字来自窗口标题，需随语言切换）
+    pub synced_title_lang: Option<Language>,
     pub theme_preference: ThemePreference,
 
     pub hex_input: String,
@@ -130,6 +132,7 @@ impl Default for ChromaApp {
             palette_input_mode: PaletteInputMode::Rgb,
             history,
             lang,
+            synced_title_lang: None,
             theme_preference: theme,
             hex_input: String::new(),
             rgb_input: String::new(),
@@ -261,6 +264,9 @@ impl ChromaApp {
             item.set_text(t.tray_quit);
         }
         if let Some(tray) = &self.tray_icon {
+            // Xfce 面板只显示 ToolTip.title（映射自 Title 属性），description 单独存在时会被忽略，
+            // 故 title 与 tooltip 必须同时设置；Windows 忽略 title，macOS 两者均不展示
+            tray.set_title(Some(t.app_name));
             let _ = tray.set_tooltip(Some(t.app_name));
         }
     }
@@ -315,16 +321,30 @@ impl ChromaApp {
     }
 
     pub fn detail_window_size(&self) -> Vec2 {
+        // macOS 未授权时额外留出权限引导横幅的高度
+        #[allow(unused_mut)]
+        let mut extra = 0.0;
+        #[cfg(target_os = "macos")]
+        if !crate::screen::screen_capture_permission::is_granted() {
+            extra = 46.0;
+        }
         if self.show_palette_window {
-            Vec2::new(975.0, 386.0)
+            Vec2::new(975.0, 386.0 + extra)
         } else {
-            Vec2::new(430.0, 386.0)
+            Vec2::new(430.0, 386.0 + extra)
         }
     }
 }
 
 impl eframe::App for ChromaApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // 窗口标题跟随语言（首帧按配置语言生效，切语言后下一帧刷新），仅在变化时发命令
+        if self.synced_title_lang != Some(self.lang) {
+            self.synced_title_lang = Some(self.lang);
+            let title = crate::i18n::get_text(self.lang).app_name;
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Title(title.to_string()));
+        }
+
         let is_dark = self.is_dark_mode();
         let theme = ThemeColors::new(is_dark);
 
