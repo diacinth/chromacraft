@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-11
+
 ### Added
 - Linux Wayland：**取色功能完整可用**——系统原生 PickColor portal（GNOME/KDE 自带取色器，实时瞄准、点击取色、ESC 取消，壁纸与原生 Wayland 窗口均可取色；Wayland 安全模型禁止应用直接读屏，放大镜外观由系统提供）
 - Linux Wayland：全局热键 Ctrl+Alt+C 走 GlobalShortcuts portal（GNOME 45+/KDE）；另支持 `--pick` 参数经单实例唤醒直接取色（供系统自定义快捷键绑定）
@@ -49,5 +51,6 @@
 - Linux `ESC` 硬件事件监听需 `/dev/input` 读权限，无权限时自动回退轮询
 - macOS 产物未做 Apple 公证，首次打开需右键 → 打开绕过 Gatekeeper
 
-[Unreleased]: https://github.com/diacinth/chromacraft/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/diacinth/chromacraft/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/diacinth/chromacraft/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/diacinth/chromacraft/releases/tag/v0.6.0
