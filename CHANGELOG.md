@@ -4,8 +4,24 @@
 
 ## [Unreleased]
 
+### Added
+- Linux Wayland：**取色功能完整可用**——系统原生 PickColor portal（GNOME/KDE 自带取色器，实时瞄准、点击取色、ESC 取消，壁纸与原生 Wayland 窗口均可取色；Wayland 安全模型禁止应用直接读屏，放大镜外观由系统提供）
+- Linux Wayland：全局热键 Ctrl+Alt+C 走 GlobalShortcuts portal（GNOME 45+/KDE）；另支持 `--pick` 参数经单实例唤醒直接取色（供系统自定义快捷键绑定）
+- Linux：Wayland 会话检测；托盘隐藏态下从 Dash 点窗口项/Alt-Tab 切回时自动恢复主界面（失焦→重新获焦即唤回）
+- Linux：.desktop 提供“取色 / 打开主界面”动作项（GNOME Dash 右键菜单）；窗口 app_id 对齐 .desktop，Dash 显示应用自己的图标
+- 命令行：支持 `--help` / `--version` 标准参数（打印即退，不起 GUI）
+
+### Changed
+- 关闭确认对话框：“记住我的选择”勾选框完全决定持久化——勾选写入所选行为，不勾选清除已记住行为（下次关闭重新询问）；右键关闭按钮可随时重选
+
 ### Fixed
+- Linux：Wayland 会话下启动直接显示详情面板（原“取色态+隐藏窗口”启动在 X11 热键不可达时会永久失联）
+- Linux：Wayland 会话下跳过 X11 指针/键盘抓取（XWayland 下抓取会“成功”但截不到事件，导致点击确认与 ESC 失效、永久卡在取色态）
+- Linux：Wayland 下最小化/关闭到托盘生效（winit 在 Wayland 上隐藏/最小化窗口为空操作，改用 1×1 透明小窗等效隐藏）
+- Linux：自动安装用户级 .desktop 与图标（portal 注册 app_id 需校验应用存在）
+- 单实例唤醒区分 `--pick`/展示载荷，第二实例不再静默退出无响应
 - Windows：屏幕抓取（BitBlt/GetDIBits）失败时不再把无效数据当作取色结果，放大镜显示"屏幕抓取失败"警示并禁止确认（锁屏、安全桌面等场景）；macOS/Linux 同步补齐失败判定
+- 文档：README 补充虚拟机（VirtualBox）Wayland 客户机窗口全黑的软件渲染解法（`LIBGL_ALWAYS_SOFTWARE=1`）
 
 ## [0.6.0] - 2026-12-10
 
@@ -30,7 +46,6 @@
 - 源码 MIT 许可；内嵌字体单独适用 SIL OFL 1.1
 
 ### Known Limitations
-- Linux Wayland 会话：取色经由 XWayland，仅能抓取 X 应用窗口；点击拦截不可用（原生 Portal 支持计划中）
 - Linux `ESC` 硬件事件监听需 `/dev/input` 读权限，无权限时自动回退轮询
 - macOS 产物未做 Apple 公证，首次打开需右键 → 打开绕过 Gatekeeper
 

@@ -42,7 +42,8 @@ cargo build --release
 说明：
 - 托盘使用 D-Bus StatusNotifier（ksni）后端，Xfce/KDE 原生支持；GNOME 需安装 AppIndicator 扩展
 - `ESC` 硬件事件监听需读取 `/dev/input`（root 或 `input` 组）；无权限时自动回退轮询，功能不受影响
-- **Wayland 会话**：取色经由 XWayland，只能抓取 X 应用窗口；点击拦截不可用，自动回退轮询判定（原生支持计划中）
+- **Wayland 会话**：取色走**系统原生取色器（PickColor portal）**：触发取色后弹出系统放大镜，实时瞄准、点击取色、ESC 取消，壁纸与原生 Wayland 窗口均可取色（Wayland 安全模型禁止应用直接读屏，放大镜外观由系统提供，与 Windows/X11 的自带放大镜不同）。全局热键走 GlobalShortcuts portal（GNOME 45+/KDE 支持，首次可能弹绑定确认）。若 compositor 不支持，可在系统设置里绑自定义快捷键执行 `chromacraft --pick`（单实例唤醒直接取色）
+- **虚拟机（VirtualBox 等）**：Wayland 客户机下虚拟显卡驱动可能导致窗口全黑（GL 上下文静默失败），用软件渲染启动即可：`LIBGL_ALWAYS_SOFTWARE=1 ./chromacraft`
 
 ### macOS
 

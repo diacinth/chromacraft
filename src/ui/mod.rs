@@ -1,5 +1,7 @@
 pub mod detail;
 pub mod events;
+#[cfg(target_os = "linux")]
+pub mod frozen;
 pub mod loupe;
 pub mod palette;
 

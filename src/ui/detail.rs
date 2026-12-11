@@ -1,4 +1,4 @@
-use crate::app::{AppMode, ChromaApp, CloseAction};
+use crate::app::{ChromaApp, CloseAction};
 use crate::color::ColorModel;
 use crate::i18n::{get_text, Language};
 use crate::theme::{ThemeColors, ThemePreference};
@@ -98,7 +98,8 @@ fn render_main_title_bar(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeCol
             ui.painter().line_segment([Pos2::new(c.x - 4.5, c.y + 4.5), Pos2::new(c.x + 4.5, c.y - 4.5)], Stroke::new(1.2, close_fg));
 
             if close_resp.clicked_by(egui::PointerButton::Secondary) {
-                // 右键关闭按钮：忽略已记住的行为，本次重新弹窗选择（不改动配置）
+                // 右键关闭按钮：重新弹窗选择；勾选“记住”更新配置，
+                // 不勾选则清除已记住行为（回到每次询问）
                 app.close_choice_overridden = true;
                 app.temp_close_choice = app.close_action.unwrap_or(CloseAction::MinimizeToTray);
                 app.remember_close_choice = app.close_action.is_none();
@@ -116,8 +117,7 @@ fn render_main_title_bar(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeCol
             ui.painter().line_segment([Pos2::new(m.x - 5.0, m.y), Pos2::new(m.x + 5.0, m.y)], Stroke::new(1.2, theme.text_secondary));
 
             if min_resp.clicked() {
-                ctx.send_viewport_cmd(ViewportCommand::Visible(false));
-                app.window_visible = false;
+                app.hide_window(ctx);
             }
         });
     });
@@ -125,16 +125,13 @@ fn render_main_title_bar(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeCol
 
 fn handle_close_button_clicked(app: &mut ChromaApp, ctx: &egui::Context) {
     if app.close_choice_overridden {
-        // 右键触发的一次性重选：弹窗结束后自动恢复原 remembered 行为
+        // 右键触发的重选尚未完成：继续弹窗决策
         app.show_close_dialog = true;
         return;
     }
     match app.close_action {
         Some(CloseAction::Quit) => app.request_quit(ctx),
-        Some(CloseAction::MinimizeToTray) => {
-            ctx.send_viewport_cmd(ViewportCommand::Visible(false));
-            app.window_visible = false;
-        }
+        Some(CloseAction::MinimizeToTray) => app.hide_window(ctx),
         None => {
             app.show_close_dialog = true;
         }
@@ -311,17 +308,17 @@ fn render_close_dialog(app: &mut ChromaApp, ui: &mut egui::Ui, ctx: &egui::Conte
         });
 
     if confirm {
-        if app.remember_close_choice {
-            app.close_action = Some(app.temp_close_choice);
-            app.save_config();
-        }
+        // 勾选“记住”：写入所选行为；不勾选：清除已记住行为（下次关闭重新询问）
+        app.close_action = if app.remember_close_choice {
+            Some(app.temp_close_choice)
+        } else {
+            None
+        };
+        app.save_config();
         app.close_choice_overridden = false;
         match app.temp_close_choice {
             CloseAction::Quit => app.request_quit(ctx),
-            CloseAction::MinimizeToTray => {
-                ctx.send_viewport_cmd(ViewportCommand::Visible(false));
-                app.window_visible = false;
-            }
+            CloseAction::MinimizeToTray => app.hide_window(ctx),
         }
     }
 
@@ -442,8 +439,8 @@ fn render_toolbar(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeColors, ct
             .stroke(Stroke::new(1.0, theme.btn_border));
 
         if ui.add(pick_btn).clicked() {
-            app.mode = AppMode::Picking;
-            app.pick_start_time = Some(std::time::Instant::now());
+            // 统一入口：Wayland 下含 Portal 截图请求与全屏视口切换
+            crate::ui::events::start_picking_mode(app, ctx);
         }
 
         let palette_bg = if app.show_palette_window {

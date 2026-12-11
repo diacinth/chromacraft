@@ -56,6 +56,9 @@ pub struct Strings {
     pub perm_screen_hint: &'static str,
     pub perm_screen_btn: &'static str,
     pub capture_failed: &'static str,
+
+    // Linux Wayland 会话（系统原生 PickColor 取色）
+    pub portal_failed: &'static str,
 }
 
 pub fn get_text(lang: Language) -> Strings {
@@ -102,6 +105,8 @@ pub fn get_text(lang: Language) -> Strings {
             perm_screen_hint: "授权后需重新启动应用才能生效",
             perm_screen_btn: "去授权",
             capture_failed: "⚠ 屏幕抓取失败",
+
+            portal_failed: "⚠ 取色被取消或不可用",
         },
         Language::En => Strings {
             app_name: "ChromaCraft Color Picker",
@@ -145,6 +150,8 @@ pub fn get_text(lang: Language) -> Strings {
             perm_screen_hint: "Relaunch the app after granting access",
             perm_screen_btn: "Grant",
             capture_failed: "⚠ Screen capture failed",
+
+            portal_failed: "⚠ Color picking cancelled or unavailable",
         },
     }
 }

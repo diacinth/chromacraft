@@ -20,9 +20,39 @@ pub fn handle_system_events(app: &mut ChromaApp, ctx: &egui::Context) {
     handle_tray_event(app, ctx);
     handle_direct_tray_action(app, ctx);
 
-    // 第二实例启动唤醒：弹出主界面（随心跳轮询，隐藏态最迟 500ms 内响应）
-    if app.poll_instance_wake() && !app.show_close_dialog {
-        open_detail_window(app, ctx);
+    // Wayland 托盘隐藏态（1x1 透明小窗）：用户从 Dash 点窗口项/Alt-Tab 切回时
+    // compositor 会重新聚焦本窗口。只认“失焦→重新获焦”跳变：
+    // 缩窗后 GNOME 可能把焦点留在本窗口，稳态焦点不能当唤回信号
+    // （否则保护期一过就自动弹回）
+    #[cfg(target_os = "linux")]
+    if app.wayland_hidden {
+        let focused = ctx.input(|i| i.viewport().focused.unwrap_or(false));
+        if !focused {
+            app.wayland_focus_lost = true;
+        } else if app.wayland_focus_lost {
+            open_detail_window(app, ctx);
+        }
+    }
+
+    // Wayland：Portal 全局热键（X11 热键在 Wayland 下收不到按键）
+    #[cfg(target_os = "linux")]
+    if crate::screen::wayland_session::is_wayland()
+        && crate::portal::take_hotkey()
+        && !app.show_close_dialog
+    {
+        start_picking_mode(app, ctx);
+    }
+
+    // 第二实例启动唤醒：带 "pick" 载荷直接取色（Wayland 下供系统自定义快捷键调用），
+    // 否则弹出主界面（随心跳轮询，隐藏态最迟 500ms 内响应）
+    if let Some(pick) = app.poll_instance_wake()
+        && !app.show_close_dialog
+    {
+        if pick {
+            start_picking_mode(app, ctx);
+        } else {
+            open_detail_window(app, ctx);
+        }
     }
 }
 
@@ -64,14 +94,30 @@ fn handle_direct_tray_action(app: &mut ChromaApp, ctx: &egui::Context) {
     }
 }
 
-fn start_picking_mode(app: &mut ChromaApp, ctx: &egui::Context) {
+pub fn start_picking_mode(app: &mut ChromaApp, ctx: &egui::Context) {
     app.mode = AppMode::Picking;
     app.pick_start_time = Some(std::time::Instant::now());
+
+    // Wayland：XWayland 抓屏全黑且无全局拦截，走系统原生 PickColor 取色 UI
+    #[cfg(target_os = "linux")]
+    if crate::screen::wayland_session::is_wayland() {
+        crate::portal::request_pick();
+        // Wayland 上 winit 的 set_visible 是空操作（窗口藏不掉）：
+        // 改用 1x1 透明小窗让出屏幕，否则黑底会盖住系统 PickColor
+        // 取色器（它采样合成后的屏幕）；结果到达后回详情面板恢复
+        ctx.send_viewport_cmd(ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
+        ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(1.0, 1.0)));
+        app.window_visible = false;
+        app.wayland_pending_pick = true;
+        app.wayland_hidden = false;
+        ctx.request_repaint();
+        return;
+    }
 
     // 安装低级鼠标钩子：取色期间拦截左键，避免点击穿透激活下层窗口
     #[cfg(target_os = "windows")]
     crate::screen::mouse_hook::start();
-    // Linux：X11 主动抓取拦截左键（同目的，Wayland 下自动回退轮询）
+    // Linux(X11)：X11 主动抓取拦截左键（同目的）
     #[cfg(target_os = "linux")]
     crate::screen::mouse_grab::start();
 
@@ -115,6 +161,11 @@ fn open_detail_window(app: &mut ChromaApp, ctx: &egui::Context) {
         crate::screen::mouse_grab::stop();
     }
     app.mode = AppMode::Detail;
+    // Wayland 托盘隐藏态唤醒：清除空帧门控（否则窗口恢复了也不画内容）
+    #[cfg(target_os = "linux")]
+    {
+        app.wayland_hidden = false;
+    }
     ctx.send_viewport_cmd(ViewportCommand::InnerSize(app.detail_window_size()));
     ctx.send_viewport_cmd(ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
     ctx.send_viewport_cmd(ViewportCommand::Visible(true));

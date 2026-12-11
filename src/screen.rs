@@ -249,6 +249,12 @@ pub mod mouse_grab {
     /// 取色开始/取色态每帧调用（幂等）：未抓取则尝试抓取指针与键盘
     /// 键盘一并抓取：ESC 经全局 keymap 轮询仍可检测，但不会泄漏给下层应用
     pub fn start() {
+        // Wayland 会话下 X 根窗口是空壳（真实桌面/输入在 compositor 手里），
+        // 抓取可能“成功”但截获不到任何事件，导致确认/ESC 永久失效卡死取色态；
+        // 直接跳过，走轮询回退（点击/ESC 经 XWayland 指针与 keymap 查询仍可判定）
+        if super::wayland_session::is_wayland() {
+            return;
+        }
         if GRABBED.load(Ordering::SeqCst) {
             return;
         }
@@ -345,6 +351,21 @@ pub mod screen_capture_permission {
     /// 触发系统授权弹窗并打开系统设置引导；返回当前是否已授权
     pub fn request() -> bool {
         unsafe { super::CGRequestScreenCaptureAccess() }
+    }
+}
+
+/// Wayland 会话检测（仅 Linux 需要）：取色/拦截走 X11 API，Wayland 下经 XWayland
+/// 只能抓取 X 应用窗口且点击拦截不可用，需在界面上明示限制（原生 Portal 支持计划中）
+#[cfg(target_os = "linux")]
+pub mod wayland_session {
+    /// 是否运行在 Wayland 会话；结果缓存（会话类型运行期不会变化）
+    pub fn is_wayland() -> bool {
+        use std::sync::OnceLock;
+        static WAYLAND: OnceLock<bool> = OnceLock::new();
+        *WAYLAND.get_or_init(|| {
+            std::env::var("XDG_SESSION_TYPE").as_deref() == Ok("wayland")
+                || std::env::var_os("WAYLAND_DISPLAY").is_some()
+        })
     }
 }
 

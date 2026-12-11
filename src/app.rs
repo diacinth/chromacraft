@@ -48,6 +48,19 @@ pub struct ChromaApp {
     pub lang: Language,
     // 已同步到系统窗口标题的语言（任务栏按钮悬浮文字来自窗口标题，需随语言切换）
     pub synced_title_lang: Option<Language>,
+    // Wayland 启动首帧的详情面板视口同步是否已执行（仅 Linux）
+    #[cfg(target_os = "linux")]
+    pub wayland_viewport_synced: bool,
+    // Wayland 取色等待期：缩成 1x1 透明小窗让出屏幕（set_visible 在 Wayland 是空操作）
+    #[cfg(target_os = "linux")]
+    pub wayland_pending_pick: bool,
+    // Wayland 托盘隐藏态：同样缩成 1x1 透明小窗（Wayland 无法隐藏/最小化窗口）
+    #[cfg(target_os = "linux")]
+    pub wayland_hidden: bool,
+    // Wayland 隐藏后是否已失焦：唤回只认“失焦→重新获焦”跳变
+    // （缩窗后 compositor 可能保持焦点，稳态焦点不能当唤回信号）
+    #[cfg(target_os = "linux")]
+    pub wayland_focus_lost: bool,
     pub theme_preference: ThemePreference,
 
     pub hex_input: String,
@@ -125,7 +138,21 @@ impl Default for ChromaApp {
         let (h_hsl, s_hsl, l_hsl) = active_color.to_hsl();
 
         let mut app = Self {
+            // Wayland 会话：启动直接显示详情面板（取色走 Portal 冻结屏方案）；
+            // --pick 启动则首帧直接进取色（系统快捷键冷启动场景）
+            #[cfg(target_os = "linux")]
+            mode: if crate::screen::wayland_session::is_wayland()
+                && !std::env::args().any(|a| a == "--pick")
+            {
+                AppMode::Detail
+            } else {
+                AppMode::Picking
+            },
+            #[cfg(not(target_os = "linux"))]
             mode: AppMode::Picking,
+            #[cfg(target_os = "linux")]
+            initial_launch: !crate::screen::wayland_session::is_wayland(),
+            #[cfg(not(target_os = "linux"))]
             initial_launch: true,
             current_color: active_color,
             temp_palette_color: active_color,
@@ -133,6 +160,14 @@ impl Default for ChromaApp {
             history,
             lang,
             synced_title_lang: None,
+            #[cfg(target_os = "linux")]
+            wayland_viewport_synced: false,
+            #[cfg(target_os = "linux")]
+            wayland_pending_pick: false,
+            #[cfg(target_os = "linux")]
+            wayland_hidden: false,
+            #[cfg(target_os = "linux")]
+            wayland_focus_lost: false,
             theme_preference: theme,
             hex_input: String::new(),
             rgb_input: String::new(),
@@ -227,28 +262,34 @@ impl ChromaApp {
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 
-    /// 消费第二实例的跨进程唤醒连接：有连接到达则返回 true（非阻塞）
-    pub fn poll_instance_wake(&self) -> bool {
-        let Some(listener) = &self.instance_listener else {
-            return false;
-        };
-        let mut woke = false;
-        while let Ok((stream, _)) = listener.accept() {
-            drop(stream);
-            woke = true;
+    /// 消费第二实例的跨进程唤醒连接：None=无唤醒，Some(false)=弹主界面，
+    /// Some(true)=直接取色（第二实例带 --pick 参数，Wayland 下供系统快捷键调用）
+    pub fn poll_instance_wake(&self) -> Option<bool> {
+        use std::io::Read;
+        let listener = self.instance_listener.as_ref()?;
+        let mut woke = None;
+        while let Ok((mut stream, _)) = listener.accept() {
+            let mut buf = [0u8; 4];
+            // listener 非阻塞会继承给 stream：设短读超时等载荷到达（本机回环，毫秒级）
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(100)));
+            let pick = stream.read(&mut buf).map(|n| &buf[..n] == b"pick").unwrap_or(false);
+            woke = Some(woke == Some(true) || pick);
         }
         woke
     }
 
-    /// 通知已在运行的实例显示主界面（第二实例启动时调用，随后静默退出）
-    pub fn notify_existing_instance() {
+    /// 通知已在运行的实例（第二实例启动时调用，随后静默退出）；pick=true 请求直接取色
+    pub fn notify_existing_instance(pick: bool) {
+        use std::io::Write;
         let Ok(port_str) = std::fs::read_to_string(Self::wake_port_path()) else {
             return;
         };
         let Ok(port) = port_str.trim().parse::<u16>() else {
             return;
         };
-        let _ = std::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port));
+        if let Ok(mut stream) = std::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)) {
+            let _ = stream.write_all(if pick { b"pick" } else { b"show" });
+        }
     }
 
     /// 按当前语言刷新托盘菜单文案与图标悬浮提示（启动时与语言切换时调用）
@@ -336,6 +377,24 @@ impl ChromaApp {
     }
 }
 
+impl ChromaApp {
+    /// Wayland 托盘隐藏：winit 在 Wayland 上 set_visible/minimized 均为空操作，
+    /// 缩成 1x1 透明小窗 + 空帧实现等效隐藏；其它平台走原生 Visible(false)
+    pub fn hide_window(&mut self, ctx: &egui::Context) {
+        #[cfg(target_os = "linux")]
+        if crate::screen::wayland_session::is_wayland() {
+            self.wayland_hidden = true;
+            self.wayland_focus_lost = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(1.0, 1.0)));
+            self.window_visible = false;
+            return;
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        self.window_visible = false;
+    }
+}
+
 impl eframe::App for ChromaApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         // 窗口标题跟随语言（首帧按配置语言生效，切语言后下一帧刷新），仅在变化时发命令
@@ -343,6 +402,35 @@ impl eframe::App for ChromaApp {
             self.synced_title_lang = Some(self.lang);
             let title = crate::i18n::get_text(self.lang).app_name;
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Title(title.to_string()));
+        }
+
+        // Wayland 启动即以详情面板示人：首帧把 130x40 初始小窗扩到详情尺寸并取消置顶
+        #[cfg(target_os = "linux")]
+        if crate::screen::wayland_session::is_wayland() && !self.wayland_viewport_synced {
+            self.wayland_viewport_synced = true;
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(self.detail_window_size()));
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        }
+
+        // Wayland 取色等待期/托盘隐藏态：提交全透明空帧（winit Wayland 无法隐藏窗口，
+        // 1x1 透明小窗让出屏幕，避免黑底盖住系统授权弹窗/PickColor 取色器）。
+        // 事件处理与结果轮询照常，否则热键/托盘/取色结果全部失联
+        #[cfg(target_os = "linux")]
+        if self.wayland_pending_pick || self.wayland_hidden {
+            let ctx = ui.ctx().clone();
+            if self.wayland_pending_pick {
+                ctx.request_repaint();
+                handle_system_events(self, &ctx);
+                let theme = ThemeColors::new(self.is_dark_mode());
+                if self.mode == AppMode::Picking {
+                    render_loupe_view(self, ui, theme);
+                }
+            } else {
+                // 托盘隐藏态：500ms 心跳轮询唤醒事件（与 Windows 隐藏态一致）
+                handle_system_events(self, &ctx);
+            }
+            return;
         }
 
         let is_dark = self.is_dark_mode();

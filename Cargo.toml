@@ -8,7 +8,7 @@ license = "MIT"
 # GUI 框架
 eframe = { version = "0.38", features = ["wayland", "x11"] }
 egui = "0.38"
-image = { version = "0.25", default-features = false, features = ["ico", "png"] }
+image = { version = "0.25", default-features = false, features = ["ico", "png", "jpeg"] }
 
 # 剪贴板支持
 arboard = "3.7"
@@ -53,6 +53,10 @@ tray-icon = { version = "0.28", default-features = false, features = ["ksni"] }
 muda = { version = "0.22", default-features = false }
 x11rb = { version = "0.14", features = ["all-extensions"] }
 libc = "0.2"
+# Wayland 取色：xdg-desktop-portal（PickColor 系统取色器 + GlobalShortcuts 全局热键）
+ashpd = { version = "0.14.3", default-features = false, features = ["tokio", "screenshot", "global_shortcuts"] }
+tokio = { version = "1.54.1", features = ["rt", "time"] }
+futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
 
 [build-dependencies]
 [target.'cfg(target_os = "windows")'.build-dependencies]

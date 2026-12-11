@@ -10,6 +10,18 @@ use eframe::egui::{
 pub fn render_loupe_view(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeColors) {
     let ctx = ui.ctx().clone();
 
+    // Wayland 会话：XWayland 抓屏全黑，改走系统原生 PickColor 取色。
+    // 必须先于窗口可见性检查：取色等待期窗口透明隐形仍需轮询结果
+    #[cfg(target_os = "linux")]
+    if crate::screen::wayland_session::is_wayland() {
+        // 仅在取色态启动阶段调用；等待结果期间不能重复调用（会重置启动保护期）
+        if app.pick_start_time.is_none() {
+            crate::ui::events::start_picking_mode(app, &ctx);
+        }
+        crate::ui::frozen::render_wayland_picking(app, ui, theme);
+        return;
+    }
+
     // 窗口隐藏（初始取色态按 ESC 退回托盘）时直接返回：
     // 绝不能重装钩子/重新抓取指针，否则后台吞掉全局键鼠导致桌面假死；
     // 也不发 request_repaint，让心跳降频在后台真正生效
@@ -49,7 +61,7 @@ pub fn render_loupe_view(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeCol
         return;
     }
 
-    // 2. 抓取屏幕像素；失败（锁屏/安全桌面/连接异常）时保留上一帧颜色，
+    // 3. 抓取屏幕像素；失败（锁屏/安全桌面/连接异常）时保留上一帧颜色，
     // 绘制警示覆盖层并禁止确认，避免把垃圾数据当取色结果
     let (mouse_x, mouse_y, matrix, capture_ok) = ScreenTracker::get_cursor_pixel_matrix(3);
     let center_color = if capture_ok {
@@ -59,7 +71,7 @@ pub fn render_loupe_view(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeCol
         app.current_color
     };
 
-    // 3. 悬浮窗位置智能同步（支持屏幕边缘翻转保护）
+    // 4. 悬浮窗位置智能同步（支持屏幕边缘翻转保护）
     let screen_size = ctx.input(|i| {
         if let Some(mon_size) = i.viewport().monitor_size {
             (mon_size.x, mon_size.y)
@@ -81,7 +93,7 @@ pub fn render_loupe_view(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeCol
     ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(loupe_size.0, loupe_size.1)));
     ctx.send_viewport_cmd(ViewportCommand::OuterPosition(safe_pos));
 
-    // 4. 绘制放大镜外框与网格
+    // 5. 绘制放大镜外框与网格
     draw_loupe_container(ui, theme);
     draw_pixel_grid(ui, &matrix, theme);
     draw_color_footer(ui, center_color, app.is_dark_mode(), theme);
@@ -90,7 +102,7 @@ pub fn render_loupe_view(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeCol
         return;
     }
 
-    // 5. 点击确认判定（附带主面板弹出防出界计算）
+    // 6. 点击确认判定（附带主面板弹出防出界计算）
     check_color_picked(app, ui, center_color, (mouse_x, mouse_y), screen_size, &ctx);
 }
 

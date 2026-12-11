@@ -5,6 +5,8 @@ mod app;
 mod color;
 mod i18n;
 mod icon;
+#[cfg(target_os = "linux")]
+mod portal;
 mod screen;
 mod theme;
 mod ui;
@@ -64,6 +66,17 @@ fn setup_fonts(ctx: &eframe::egui::Context) {
 const SINGLE_INSTANCE_ID: &str = "com.chromacraft.colorpicker.instance";
 
 fn main() -> Result<(), eframe::Error> {
+    // 标准命令行参数（.desktop 规范会探测 --help/--version）：打印即退，不起 GUI
+    if std::env::args().any(|a| a == "--version" || a == "-V") {
+        println!("ChromaCraft {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    if std::env::args().any(|a| a == "--help" || a == "-h") {
+        println!("ChromaCraft {} — 跨平台屏幕取色器", env!("CARGO_PKG_VERSION"));
+        println!("用法: chromacraft [--pick]   --pick: 直接取色（已有实例则唤醒其取色）");
+        return Ok(());
+    }
+
     // 0. 单实例检测：已有实例在跑则唤醒其主界面后静默退出（macOS 锁文件需完整路径）
     let instance_key = if cfg!(target_os = "macos") {
         let lock_path = app::ChromaApp::config_file_path()
@@ -80,7 +93,9 @@ fn main() -> Result<(), eframe::Error> {
     let single_instance = single_instance::SingleInstance::new(&instance_key).ok();
     if let Some(ref si) = single_instance
         && !si.is_single() {
-            app::ChromaApp::notify_existing_instance();
+            // --pick：请求已有实例直接取色（Wayland 下由系统自定义快捷键调用）
+            let pick = std::env::args().any(|a| a == "--pick");
+            app::ChromaApp::notify_existing_instance(pick);
             return Ok(());
         }
 
@@ -113,14 +128,27 @@ fn main() -> Result<(), eframe::Error> {
         .ok();
 
     // 2. 注册全局快捷键 Ctrl + Alt + C
+    // Wayland：X11 热键注册在 XWayland 里收不到 compositor 按键，改走 GlobalShortcuts portal
+    #[cfg(target_os = "linux")]
+    let wayland = screen::wayland_session::is_wayland();
+    #[cfg(target_os = "linux")]
+    if wayland {
+        portal::ensure_runtime();
+        println!("Wayland session: using portal global shortcuts (Ctrl+Alt+C)");
+    }
     let hotkey_manager = GlobalHotKeyManager::new().ok();
     let hotkey = HotKey::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyC);
-    if let Some(ref manager) = hotkey_manager {
-        match manager.register(hotkey) {
-            Ok(_) => println!("✓ Global hotkey registered successfully: Ctrl+Alt+C"),
-            Err(err) => eprintln!("✗ Failed to register hotkey: {:?}", err),
+    #[cfg(target_os = "linux")]
+    let skip_x11_hotkey = wayland;
+    #[cfg(not(target_os = "linux"))]
+    let skip_x11_hotkey = false;
+    if !skip_x11_hotkey
+        && let Some(ref manager) = hotkey_manager {
+            match manager.register(hotkey) {
+                Ok(_) => println!("✓ Global hotkey registered successfully: Ctrl+Alt+C"),
+                Err(err) => eprintln!("✗ Failed to register hotkey: {:?}", err),
+            }
         }
-    }
 
     // 2.5 跨进程唤醒监听：仅绑定本机回环，端口写入配置文件供第二实例连接
     let instance_listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
@@ -138,8 +166,8 @@ fn main() -> Result<(), eframe::Error> {
             let _ = std::fs::write(port_path, addr.port().to_string());
         }
 
-    let options = eframe::NativeOptions {
-        viewport: ViewportBuilder::default()
+        #[allow(unused_mut)] // 仅 Linux Wayland 下需要 mut（追加透明选项）
+        let mut viewport = ViewportBuilder::default()
             .with_always_on_top()
             .with_decorations(false)
             .with_inner_size(Vec2::new(130.0, 40.0))
@@ -147,9 +175,21 @@ fn main() -> Result<(), eframe::Error> {
             .with_maximize_button(false)
             .with_minimize_button(true)
             .with_icon(icon_data)
-            .with_title("炫彩取色器"),
-        ..Default::default()
-    };
+            .with_title("炫彩取色器");
+        // Wayland：透明窗口（取色等待期提交空帧即隐形，黑底会盖住系统取色器）；
+        // 其它平台保持不透明，渲染行为不变
+        #[cfg(target_os = "linux")]
+        if screen::wayland_session::is_wayland() {
+            viewport = viewport
+                .with_transparent(true)
+                // app_id 对齐自动安装的 .desktop 文件名，GNOME Dash 才能
+                // 匹配到应用图标（否则显示通用占位齿轮）
+                .with_app_id("com.chromacraft.ColorPicker");
+        }
+        let options = eframe::NativeOptions {
+            viewport,
+            ..Default::default()
+        };
 
     eframe::run_native(
         "ChromaCraft Color Picker",
