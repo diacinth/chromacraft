@@ -13,10 +13,7 @@ mod ui;
 
 use app::ChromaApp;
 use eframe::egui::{FontData, FontDefinitions, FontFamily, IconData, Vec2, ViewportBuilder};
-use global_hotkey::{
-    hotkey::{Code, HotKey, Modifiers},
-    GlobalHotKeyManager,
-};
+use global_hotkey::GlobalHotKeyManager;
 use muda::{Menu, MenuItem};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
@@ -127,28 +124,39 @@ fn main() -> Result<(), eframe::Error> {
         .build()
         .ok();
 
-    // 2. 注册全局快捷键 Ctrl + Alt + C
+    // 2. 注册全局取色热键（用户可配置，启动时从 settings.json 读取）
+    let hotkey_config = app::ChromaApp::load_config()
+        .map(|c| c.hotkey)
+        .unwrap_or_default();
+    let hotkey = hotkey_config.to_hotkey();
     // Wayland：X11 热键注册在 XWayland 里收不到 compositor 按键，改走 GlobalShortcuts portal
     #[cfg(target_os = "linux")]
     let wayland = screen::wayland_session::is_wayland();
     #[cfg(target_os = "linux")]
     if wayland {
-        portal::ensure_runtime();
-        println!("Wayland session: using portal global shortcuts (Ctrl+Alt+C)");
+        portal::ensure_runtime(hotkey_config.portal_trigger());
+        println!("Wayland session: using portal global shortcuts ({})", hotkey_config.display());
     }
     let hotkey_manager = GlobalHotKeyManager::new().ok();
-    let hotkey = HotKey::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyC);
     #[cfg(target_os = "linux")]
     let skip_x11_hotkey = wayland;
     #[cfg(not(target_os = "linux"))]
     let skip_x11_hotkey = false;
-    if !skip_x11_hotkey
-        && let Some(ref manager) = hotkey_manager {
-            match manager.register(hotkey) {
-                Ok(_) => println!("✓ Global hotkey registered successfully: Ctrl+Alt+C"),
-                Err(err) => eprintln!("✗ Failed to register hotkey: {:?}", err),
+    let mut hotkey_status = app::HotkeyStatus::Ok;
+    if !skip_x11_hotkey {
+        match (&hotkey_manager, hotkey) {
+            (Some(manager), Some(hk)) => match manager.register(hk) {
+                Ok(_) => println!("✓ Global hotkey registered successfully: {}", hotkey_config.display()),
+                Err(err) => {
+                    eprintln!("✗ Failed to register hotkey: {:?}", err);
+                    hotkey_status = app::HotkeyStatus::Conflict;
+                }
+            },
+            _ => {
+                hotkey_status = app::HotkeyStatus::Unavailable;
             }
         }
+    }
 
     // 2.5 跨进程唤醒监听：仅绑定本机回环，端口写入配置文件供第二实例连接
     let instance_listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
@@ -222,7 +230,8 @@ fn main() -> Result<(), eframe::Error> {
 
             let app = ChromaApp {
                 hotkey_manager,
-                hotkey: Some(hotkey),
+                hotkey,
+                hotkey_status,
                 tray_show_item: Some(item_show),
                 tray_pick_item: Some(item_pick),
                 tray_quit_item: Some(item_quit),

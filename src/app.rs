@@ -6,7 +6,8 @@ use crate::ui::events::handle_system_events;
 use crate::ui::loupe::render_loupe_view;
 use directories::ProjectDirs;
 use eframe::egui::{self, Vec2};
-use global_hotkey::{hotkey::HotKey, GlobalHotKeyManager};
+use global_hotkey::{hotkey::Modifiers, GlobalHotKeyManager};
+use global_hotkey::hotkey::HotKey;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -31,6 +32,210 @@ pub enum CloseAction {
     Quit,
 }
 
+/// 取色后自动复制的颜色格式（与详情页五种格式卡一一对应）
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug, Default)]
+pub enum CopyFormat {
+    #[default]
+    Hex,
+    Rgb,
+    Hsl,
+    Hsv,
+    Cmyk,
+}
+
+impl CopyFormat {
+    pub const ALL: [CopyFormat; 5] = [
+        CopyFormat::Hex,
+        CopyFormat::Rgb,
+        CopyFormat::Hsl,
+        CopyFormat::Hsv,
+        CopyFormat::Cmyk,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            CopyFormat::Hex => "HEX",
+            CopyFormat::Rgb => "RGB",
+            CopyFormat::Hsl => "HSL",
+            CopyFormat::Hsv => "HSV",
+            CopyFormat::Cmyk => "CMYK",
+        }
+    }
+
+    /// 按该格式生成颜色文本（与详情页格式卡同源）
+    pub fn format_color(self, c: &ColorModel) -> String {
+        match self {
+            CopyFormat::Hex => c.to_hex(),
+            CopyFormat::Rgb => c.to_rgb_str(),
+            CopyFormat::Hsl => c.to_hsl_str(),
+            CopyFormat::Hsv => c.to_hsv_str(),
+            CopyFormat::Cmyk => c.to_cmyk_str(),
+        }
+    }
+}
+
+/// 全局取色热键配置：以 "control+alt+KeyC" 形式持久化（global_hotkey 的字符串
+/// 表示，跨平台稳定且自带 FromStr/Display 往返），全应用唯一热键定义来源
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(try_from = "String", into = "String")]
+pub struct HotkeyConfig {
+    pub text: String,
+}
+
+impl Default for HotkeyConfig {
+    fn default() -> Self {
+        Self {
+            text: HotKey::new(Some(Modifiers::CONTROL | Modifiers::ALT), global_hotkey::hotkey::Code::KeyC)
+                .into_string(),
+        }
+    }
+}
+
+impl TryFrom<String> for HotkeyConfig {
+    type Error = String;
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        // 仅接受可解析且带修饰键的组合（裸主键会吞掉全局按键）
+        let hk: HotKey = text.parse().map_err(|e: global_hotkey::hotkey::HotKeyParseError| e.to_string())?;
+        if hk.mods.is_empty() {
+            return Err("hotkey requires modifiers".into());
+        }
+        Ok(Self { text: hk.into_string() })
+    }
+}
+
+impl From<HotkeyConfig> for String {
+    fn from(cfg: HotkeyConfig) -> String {
+        cfg.text
+    }
+}
+
+impl HotkeyConfig {
+    pub fn from_hotkey(hk: HotKey) -> Self {
+        Self { text: hk.into_string() }
+    }
+
+    pub fn to_hotkey(&self) -> Option<HotKey> {
+        self.text.parse().ok()
+    }
+
+    /// 人读展示：Ctrl+Alt+C
+    pub fn display(&self) -> String {
+        let Some(hk) = self.to_hotkey() else {
+            return self.text.clone();
+        };
+        let mut parts: Vec<&str> = Vec::new();
+        if hk.mods.contains(Modifiers::CONTROL) {
+            parts.push("Ctrl");
+        }
+        if hk.mods.contains(Modifiers::ALT) {
+            parts.push("Alt");
+        }
+        if hk.mods.contains(Modifiers::SHIFT) {
+            parts.push("Shift");
+        }
+        if hk.mods.contains(Modifiers::META) {
+            parts.push(if cfg!(target_os = "macos") { "Cmd" } else { "Super" });
+        }
+        parts.push(key_display_name(hk.key));
+        parts.join("+")
+    }
+
+    /// Wayland GlobalShortcuts portal 的 trigger 语法："CTRL+ALT+c"
+    #[cfg(target_os = "linux")]
+    pub fn portal_trigger(&self) -> Option<String> {
+        let hk = self.to_hotkey()?;
+        let mut parts: Vec<String> = Vec::new();
+        if hk.mods.contains(Modifiers::SHIFT) {
+            parts.push("SHIFT".into());
+        }
+        if hk.mods.contains(Modifiers::CONTROL) {
+            parts.push("CTRL".into());
+        }
+        if hk.mods.contains(Modifiers::ALT) {
+            parts.push("ALT".into());
+        }
+        if hk.mods.contains(Modifiers::META) {
+            parts.push("LOGO".into());
+        }
+        parts.push(portal_key_name(hk.key)?);
+        Some(parts.join("+"))
+    }
+}
+
+/// Code → 简短展示名（KeyA→A、Digit1→1、ArrowUp→↑，其余用 Debug 名）
+fn key_display_name(code: global_hotkey::hotkey::Code) -> &'static str {
+    use global_hotkey::hotkey::Code::*;
+    match code {
+        KeyA => "A", KeyB => "B", KeyC => "C", KeyD => "D", KeyE => "E",
+        KeyF => "F", KeyG => "G", KeyH => "H", KeyI => "I", KeyJ => "J",
+        KeyK => "K", KeyL => "L", KeyM => "M", KeyN => "N", KeyO => "O",
+        KeyP => "P", KeyQ => "Q", KeyR => "R", KeyS => "S", KeyT => "T",
+        KeyU => "U", KeyV => "V", KeyW => "W", KeyX => "X", KeyY => "Y", KeyZ => "Z",
+        Digit0 => "0", Digit1 => "1", Digit2 => "2", Digit3 => "3", Digit4 => "4",
+        Digit5 => "5", Digit6 => "6", Digit7 => "7", Digit8 => "8", Digit9 => "9",
+        ArrowUp => "Up", ArrowDown => "Down", ArrowLeft => "Left", ArrowRight => "Right",
+        other => code_debug_name(other),
+    }
+}
+
+/// 非字母数字键的展示名（静态映射表，覆盖可录制的常见键）
+fn code_debug_name(code: global_hotkey::hotkey::Code) -> &'static str {
+    use global_hotkey::hotkey::Code::*;
+    match code {
+        Space => "Space", Enter => "Enter", Tab => "Tab", Backspace => "Backspace",
+        Delete => "Delete", Insert => "Insert", Home => "Home", End => "End",
+        PageUp => "PageUp", PageDown => "PageDown", Escape => "Esc",
+        F1 => "F1", F2 => "F2", F3 => "F3", F4 => "F4", F5 => "F5", F6 => "F6",
+        F7 => "F7", F8 => "F8", F9 => "F9", F10 => "F10", F11 => "F11", F12 => "F12",
+        Minus => "-", Equal => "=", BracketLeft => "[", BracketRight => "]",
+        Backslash => "\\", Semicolon => ";", Quote => "'", Comma => ",",
+        Period => ".", Slash => "/", Backquote => "`",
+        _ => "Key",
+    }
+}
+
+/// Code → portal trigger 键名（字母小写、数字 "1"、其余 XKB 键名）
+#[cfg(target_os = "linux")]
+fn portal_key_name(code: global_hotkey::hotkey::Code) -> Option<String> {
+    use global_hotkey::hotkey::Code::*;
+    let name = match code {
+        KeyA => "a", KeyB => "b", KeyC => "c", KeyD => "d", KeyE => "e",
+        KeyF => "f", KeyG => "g", KeyH => "h", KeyI => "i", KeyJ => "j",
+        KeyK => "k", KeyL => "l", KeyM => "m", KeyN => "n", KeyO => "o",
+        KeyP => "p", KeyQ => "q", KeyR => "r", KeyS => "s", KeyT => "t",
+        KeyU => "u", KeyV => "v", KeyW => "w", KeyX => "x", KeyY => "y", KeyZ => "z",
+        Digit0 => "0", Digit1 => "1", Digit2 => "2", Digit3 => "3", Digit4 => "4",
+        Digit5 => "5", Digit6 => "6", Digit7 => "7", Digit8 => "8", Digit9 => "9",
+        Space => "space", Enter => "Return", Tab => "Tab", Backspace => "BackSpace",
+        Delete => "Delete", Insert => "Insert", Home => "Home", End => "End",
+        PageUp => "Page_Up", PageDown => "Page_Down",
+        ArrowUp => "Up", ArrowDown => "Down", ArrowLeft => "Left", ArrowRight => "Right",
+        F1 => "F1", F2 => "F2", F3 => "F3", F4 => "F4", F5 => "F5", F6 => "F6",
+        F7 => "F7", F8 => "F8", F9 => "F9", F10 => "F10", F11 => "F11", F12 => "F12",
+        Minus => "minus", Equal => "equal", BracketLeft => "bracketleft",
+        BracketRight => "bracketright", Backslash => "backslash", Semicolon => "semicolon",
+        Quote => "apostrophe", Comma => "comma", Period => "period", Slash => "slash",
+        Backquote => "grave",
+        _ => return None,
+    };
+    Some(name.to_string())
+}
+
+/// 热键注册状态（设置页展示；Wayland 由 portal 绑定结果回写）
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum HotkeyStatus {
+    Ok,
+    Conflict,
+    Unavailable,
+}
+
+/// 热键错误类型（只存类型不存文案：渲染时按当前语言现取，切换语言即时跟随）
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum HotkeyError {
+    Invalid,
+    Conflict,
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct AppConfig {
     pub theme: ThemePreference,
@@ -38,6 +243,12 @@ pub struct AppConfig {
     pub history: Vec<ColorModel>,
     #[serde(default)]
     pub close_action: Option<CloseAction>,
+    #[serde(default)]
+    pub hotkey: HotkeyConfig,
+    #[serde(default)]
+    pub auto_copy: bool,
+    #[serde(default)]
+    pub copy_format: CopyFormat,
 }
 
 pub struct ChromaApp {
@@ -72,6 +283,18 @@ pub struct ChromaApp {
     pub show_palette_window: bool,
     pub temp_palette_color: ColorModel,
     pub palette_input_mode: PaletteInputMode,
+
+    // 设置面板（与调色板面板互斥，共用右侧展开区）
+    pub show_settings_window: bool,
+    pub hotkey_config: HotkeyConfig,
+    pub hotkey_recording: bool,
+    // 录制期临时注销的全局热键（退出录制时恢复注册，防止按当前热键被系统吞掉）
+    pub hotkey_suspended: Option<HotKey>,
+    pub hotkey_error: Option<HotkeyError>,
+    pub hotkey_status: HotkeyStatus,
+    pub auto_copy: bool,
+    pub copy_format: CopyFormat,
+    pub show_reset_confirm: bool,
 
     pub rgb_cache: (u8, u8, u8),
     pub hsv_cache: (f32, f32, f32),
@@ -116,21 +339,21 @@ impl Default for ChromaApp {
         let initial = ColorModel::new(10, 86, 135);
         let mut history = VecDeque::new();
 
-        let (theme, lang, close_action) = if let Some(cfg) = config {
+        let (theme, lang, close_action, hotkey_config, auto_copy, copy_format) = if let Some(cfg) = config {
             for c in cfg.history {
                 history.push_back(c);
             }
             if history.is_empty() {
                 history.push_back(initial);
             }
-            (cfg.theme, cfg.lang, cfg.close_action)
+            (cfg.theme, cfg.lang, cfg.close_action, cfg.hotkey, cfg.auto_copy, cfg.copy_format)
         } else {
             history.push_back(initial);
             history.push_back(ColorModel::new(235, 87, 87));
             history.push_back(ColorModel::new(39, 174, 96));
             history.push_back(ColorModel::new(242, 201, 76));
             history.push_back(ColorModel::new(155, 81, 224));
-            (ThemePreference::Light, Language::Zh, None)
+            (ThemePreference::Light, Language::Zh, None, HotkeyConfig::default(), false, CopyFormat::default())
         };
 
         let active_color = *history.front().unwrap_or(&initial);
@@ -175,6 +398,15 @@ impl Default for ChromaApp {
             hsv_input: String::new(),
             cmyk_input: String::new(),
             show_palette_window: false,
+            show_settings_window: false,
+            hotkey_config,
+            hotkey_recording: false,
+            hotkey_suspended: None,
+            hotkey_error: None,
+            hotkey_status: HotkeyStatus::Ok,
+            auto_copy,
+            copy_format,
+            show_reset_confirm: false,
             rgb_cache: (active_color.r, active_color.g, active_color.b),
             hsv_cache: (h_hsv.round(), s_hsv.round(), v_hsv.round()),
             hsl_cache: (h_hsl.round(), s_hsl.round(), l_hsl.round()),
@@ -219,6 +451,16 @@ impl ChromaApp {
             .unwrap_or_else(|| PathBuf::from("chroma_instance_port"))
     }
 
+    /// 切换语言统一入口：同步托盘文案并持久化（工具栏按钮与设置页下拉共用）
+    pub fn set_language(&mut self, lang: crate::i18n::Language) {
+        if self.lang == lang {
+            return;
+        }
+        self.lang = lang;
+        self.sync_tray_menu_texts();
+        self.save_config();
+    }
+
     pub fn save_config(&self) {
         let path = Self::config_file_path();
         if let Some(parent) = path.parent() {
@@ -230,6 +472,9 @@ impl ChromaApp {
             lang: self.lang,
             history: self.history.clone().into(),
             close_action: self.close_action,
+            hotkey: self.hotkey_config.clone(),
+            auto_copy: self.auto_copy,
+            copy_format: self.copy_format,
         };
 
         if let Ok(json) = serde_json::to_string_pretty(&cfg) {
@@ -299,7 +544,8 @@ impl ChromaApp {
             item.set_text(t.tray_show);
         }
         if let Some(item) = &self.tray_pick_item {
-            item.set_text(t.tray_pick);
+            // 热键可配置：菜单文案随当前配置动态生成
+            item.set_text(format!("{} ({})", t.tray_pick, self.hotkey_config.display()));
         }
         if let Some(item) = &self.tray_quit_item {
             item.set_text(t.tray_quit);
@@ -371,9 +617,24 @@ impl ChromaApp {
         }
         if self.show_palette_window {
             Vec2::new(975.0, 386.0 + extra)
+        } else if self.show_settings_window {
+            Vec2::new(790.0, 386.0 + extra)
         } else {
             Vec2::new(430.0, 386.0 + extra)
         }
+    }
+
+    /// 取色确认后自动复制（设置开关开启时）：按记住的格式写剪贴板并弹 toast
+    pub fn auto_copy_picked(&mut self) {
+        if !self.auto_copy {
+            return;
+        }
+        let text = self.copy_format.format_color(&self.current_color);
+        if let Ok(mut clip) = arboard::Clipboard::new() {
+            let _ = clip.set_text(text.clone());
+        }
+        let t = crate::i18n::get_text(self.lang);
+        self.toast_msg = Some((format!("{} ({})", t.copied, text), std::time::Instant::now()));
     }
 }
 
@@ -397,6 +658,12 @@ impl ChromaApp {
 
 impl eframe::App for ChromaApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // 录制态兜底：面板不再渲染（关面板/开模态/切模式）时自动退出录制并恢复热键，
+        // 避免热键停留在注销状态
+        if self.hotkey_recording && (self.mode != AppMode::Detail || !self.show_settings_window) {
+            crate::ui::settings::set_hotkey_recording(self, false);
+        }
+
         // 窗口标题跟随语言（首帧按配置语言生效，切语言后下一帧刷新），仅在变化时发命令
         if self.synced_title_lang != Some(self.lang) {
             self.synced_title_lang = Some(self.lang);

@@ -20,6 +20,12 @@ pub fn handle_system_events(app: &mut ChromaApp, ctx: &egui::Context) {
     handle_tray_event(app, ctx);
     handle_direct_tray_action(app, ctx);
 
+    // Wayland portal 热键绑定结果回写（失败时设置页展示不可用警示）
+    #[cfg(target_os = "linux")]
+    if crate::screen::wayland_session::is_wayland() && crate::portal::hotkey_failed() {
+        app.hotkey_status = crate::app::HotkeyStatus::Unavailable;
+    }
+
     // Wayland 托盘隐藏态（1x1 透明小窗）：用户从 Dash 点窗口项/Alt-Tab 切回时
     // compositor 会重新聚焦本窗口。只认“失焦→重新获焦”跳变：
     // 缩窗后 GNOME 可能把焦点留在本窗口，稳态焦点不能当唤回信号
@@ -58,8 +64,8 @@ pub fn handle_system_events(app: &mut ChromaApp, ctx: &egui::Context) {
 
 fn handle_global_hotkey(app: &mut ChromaApp, ctx: &egui::Context) {
     while let Ok(event) = GlobalHotKeyEvent::receiver().try_recv() {
-        // 如果正在展示关闭提示模态窗，排空快捷键，防止打断关闭决策
-        if app.show_close_dialog {
+        // 模态弹窗/热键录制期间排空快捷键：不打断关闭决策，不把新热键自己当取色触发
+        if app.show_close_dialog || app.show_reset_confirm || app.hotkey_recording {
             continue;
         }
 

@@ -16,6 +16,7 @@ pub fn render_wayland_picking(app: &mut ChromaApp, ui: &mut egui::Ui, _theme: Th
         Some(Ok(c)) => {
             // 系统取色 UI 已完成瞄准，拿到颜色即结束
             app.set_color(c);
+            app.auto_copy_picked();
             exit_to_detail(app, &ctx);
         }
         Some(Err(())) => {

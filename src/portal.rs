@@ -2,7 +2,7 @@
 //! - PickColor portal：系统原生取色 UI（GNOME/KDE 自带放大镜），实时瞄准、
 //!   点击返回真实屏幕像素色。Wayland 安全模型禁止应用直接读屏，这是正规通道
 //! - GlobalShortcuts portal：Wayland 下 X11 全局热键收不到按键（注册在 XWayland
-//!   里但 compositor 不转发），经 compositor 正规通道绑定 Ctrl+Alt+C
+//!   里但 compositor 不转发），经 compositor 正规通道绑定取色热键（可配置）
 //!
 //! ashpd 是异步 API：专用线程跑 current-thread tokio runtime，
 //! UI 线程经原子标记触发、经 Mutex 槽位取结果（与托盘指令的解耦方式一致）
@@ -78,6 +78,8 @@ static PICK_REQUEST: AtomicBool = AtomicBool::new(false);
 static PICK_RESULT: OnceLock<Mutex<Option<Result<ColorModel, ()>>>> = OnceLock::new();
 /// 热键激活标记（portal 线程置位，UI 消费）
 static HOTKEY_FIRED: AtomicBool = AtomicBool::new(false);
+/// 热键绑定失败标记（compositor 不支持/被拒；设置页展示警示）
+static HOTKEY_FAILED: AtomicBool = AtomicBool::new(false);
 /// 热线程只启动一次
 static SPAWNED: AtomicBool = AtomicBool::new(false);
 
@@ -87,7 +89,7 @@ fn result_slot() -> &'static Mutex<Option<Result<ColorModel, ()>>> {
 
 /// UI 调用：请求一次取色（幂等；已有请求在途时忽略）
 pub fn request_pick() {
-    ensure_runtime();
+    ensure_runtime(None);
     PICK_REQUEST.store(true, Ordering::SeqCst);
 }
 
@@ -101,12 +103,20 @@ pub fn take_hotkey() -> bool {
     HOTKEY_FIRED.swap(false, Ordering::SeqCst)
 }
 
+/// UI 调用：热键绑定是否失败（供设置页展示不可用警示）
+pub fn hotkey_failed() -> bool {
+    HOTKEY_FAILED.load(Ordering::SeqCst)
+}
+
 /// 启动 portal 后台线程（幂等）：取色服务 + 全局热键绑定
-pub fn ensure_runtime() {
+/// trigger：用户配置的热键（portal 语法，如 "CTRL+ALT+c"）；None 则回退默认
+pub fn ensure_runtime(trigger: Option<String>) {
     if SPAWNED.swap(true, Ordering::SeqCst) {
         return;
     }
-    std::thread::spawn(|| {
+    let trigger = trigger
+        .unwrap_or_else(|| crate::app::HotkeyConfig::default().portal_trigger().unwrap_or_else(|| "CTRL+ALT+c".into()));
+    std::thread::spawn(move || {
         let Ok(rt) = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -127,7 +137,7 @@ pub fn ensure_runtime() {
                 eprintln!("Portal app-id registration failed: {err}");
             }
             // 热键绑定独立任务：失败（compositor 不支持 GlobalShortcuts）不影响取色
-            futures_util::join!(hotkey_task(), pick_loop());
+            futures_util::join!(hotkey_task(trigger), pick_loop());
         });
     });
 }
@@ -163,24 +173,36 @@ async fn pick_color_once() -> Result<ColorModel, ashpd::Error> {
     ))
 }
 
-/// 绑定 Ctrl+Alt+C 并监听激活；部分 compositor 首次会弹绑定确认框
-async fn hotkey_task() {
+/// 绑定取色热键并监听激活。
+/// portal 会持久化已批准的触发键且 preferred_trigger 仅对新 ID 生效（GNOME 实测），
+/// 故 shortcut ID 由触发键指纹派生：改键 = 新 ID = 无历史记录 = 强制采用新键；
+/// 改回旧键则回到旧 ID，恢复的历史绑定正好就是该键。全程只 bind 一次：
+/// 同会话二次 bind 会被 GNOME 拒绝并杀死整条监听链路
+async fn hotkey_task(trigger: String) {
     use ashpd::desktop::global_shortcuts::{GlobalShortcuts, NewShortcut};
     use ashpd::desktop::CreateSessionOptions;
     use futures_util::StreamExt;
 
+    let shortcut_id = format!("pick-color-{:08x}", fnv1a(&trigger));
     let result = async {
         let proxy = GlobalShortcuts::new().await?;
         let session = proxy.create_session(CreateSessionOptions::default()).await?;
-        let shortcut = NewShortcut::new("pick-color", "Pick color / 取色")
-            .preferred_trigger("CTRL+ALT+c");
-        proxy
+        let shortcut = NewShortcut::new(shortcut_id.as_str(), "Pick color / 取色")
+            .preferred_trigger(trigger.as_str());
+        let bound = proxy
             .bind_shortcuts(&session, &[shortcut], None, Default::default())
             .await?
             .response()?;
+
+        // 实际生效的触发键（首次绑定会弹 compositor 确认框，用户可改选其它键）
+        for s in bound.shortcuts() {
+            println!("Portal hotkey bound: id={} trigger={}", s.id(), s.trigger_description());
+        }
+
         let mut stream = proxy.receive_activated().await?;
         while let Some(activated) = stream.next().await {
-            if activated.shortcut_id() == "pick-color" {
+            // 按 ID 匹配（而非触发键）：用户在确认框里改选了其它键也能正常触发
+            if activated.shortcut_id() == shortcut_id {
                 HOTKEY_FIRED.store(true, Ordering::SeqCst);
             }
         }
@@ -189,5 +211,16 @@ async fn hotkey_task() {
     .await;
     if let Err(err) = result {
         eprintln!("Portal global hotkey unavailable: {err}");
+        HOTKEY_FAILED.store(true, Ordering::SeqCst);
     }
+}
+
+/// 触发键指纹（FNV-1a）：派生稳定且随改键变化的 shortcut ID
+fn fnv1a(s: &str) -> u32 {
+    let mut hash: u32 = 0x811c9dc5;
+    for b in s.bytes() {
+        hash ^= b as u32;
+        hash = hash.wrapping_mul(0x01000193);
+    }
+    hash
 }

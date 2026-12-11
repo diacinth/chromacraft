@@ -282,6 +282,7 @@ fn check_color_picked(
         #[cfg(target_os = "linux")]
         crate::screen::mouse_grab::stop();
         app.set_color(center_color);
+        app.auto_copy_picked();
         app.initial_launch = false;
         app.mode = AppMode::Detail;
         app.pick_start_time = None;

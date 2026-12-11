@@ -4,6 +4,7 @@ pub mod events;
 pub mod frozen;
 pub mod loupe;
 pub mod palette;
+pub mod settings;
 
 use eframe::egui::Pos2;
 

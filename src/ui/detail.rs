@@ -1,4 +1,4 @@
-use crate::app::{ChromaApp, CloseAction};
+use crate::app::{ChromaApp, CloseAction, CopyFormat};
 use crate::color::ColorModel;
 use crate::i18n::{get_text, Language};
 use crate::theme::{ThemeColors, ThemePreference};
@@ -17,7 +17,7 @@ pub fn render_detail_view(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeCo
     ui.painter().rect_stroke(full_rect, CornerRadius::same(8), Stroke::new(1.0, theme.border_color), StrokeKind::Outside);
 
     // 模态锁：弹窗开启时，底层全部组件进入 disabled 状态，彻底禁止 hover 与输入
-    let is_modal_open = app.show_close_dialog;
+    let is_modal_open = app.show_close_dialog || app.show_reset_confirm;
     ui.add_enabled_ui(!is_modal_open, |ui| {
         ui.horizontal_top(|ui| {
             // 左侧主面板
@@ -35,7 +35,7 @@ pub fn render_detail_view(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeCo
                 });
             });
 
-            // 右侧展开面板
+            // 右侧展开面板（调色板与设置互斥，共用展开区）
             if app.show_palette_window {
                 let (sep_rect, _) = ui.allocate_exact_size(Vec2::new(1.0, 386.0), Sense::hover());
                 ui.painter().rect_filled(sep_rect, CornerRadius::ZERO, theme.border_color);
@@ -44,6 +44,14 @@ pub fn render_detail_view(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeCo
                 ui.vertical(|p_ui| {
                     render_palette_panel(app, p_ui, theme);
                 });
+            } else if app.show_settings_window {
+                let (sep_rect, _) = ui.allocate_exact_size(Vec2::new(1.0, 386.0), Sense::hover());
+                ui.painter().rect_filled(sep_rect, CornerRadius::ZERO, theme.border_color);
+                ui.add_space(8.0);
+
+                ui.vertical(|s_ui| {
+                    crate::ui::settings::render_settings_panel(app, s_ui, theme);
+                });
             }
         });
     });
@@ -51,6 +59,8 @@ pub fn render_detail_view(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeCo
     // 模态确认层 (全屏物理遮罩 + 焦点保持，无死锁设计)
     if app.show_close_dialog {
         render_close_dialog(app, ui, &ctx, full_rect);
+    } else if app.show_reset_confirm {
+        crate::ui::settings::render_reset_confirm(app, ui, &ctx, full_rect);
     }
 }
 
@@ -457,6 +467,8 @@ fn render_toolbar(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeColors, ct
         if ui.add(palette_btn).clicked() {
             app.show_palette_window = !app.show_palette_window;
             if app.show_palette_window {
+                app.show_settings_window = false;
+                crate::ui::settings::set_hotkey_recording(app, false);
                 app.sync_palette_caches_from(app.current_color);
             }
             ctx.send_viewport_cmd(ViewportCommand::InnerSize(app.detail_window_size()));
@@ -477,12 +489,11 @@ fn render_switch_actions(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeCol
         .fill(theme.btn_bg)
         .stroke(Stroke::new(1.0, theme.btn_border));
     if ui.add(lang_btn).clicked() {
-        app.lang = match app.lang {
+        let new_lang = match app.lang {
             Language::Zh => Language::En,
             Language::En => Language::Zh,
         };
-        app.sync_tray_menu_texts();
-        app.save_config();
+        app.set_language(new_lang);
     }
 
     ui.add_space(4.0);
@@ -500,6 +511,26 @@ fn render_switch_actions(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeCol
             ThemePreference::Dark => ThemePreference::Light,
         };
         app.save_config();
+    }
+
+    ui.add_space(4.0);
+    let settings_bg = if app.show_settings_window {
+        if app.is_dark_mode() { Color32::from_rgb(30, 60, 95) } else { Color32::from_rgb(220, 235, 252) }
+    } else {
+        theme.btn_bg
+    };
+    let settings_btn = egui::Button::new(RichText::new(t.settings_btn).size(12.0).color(theme.text_primary))
+        .corner_radius(CornerRadius::same(6))
+        .fill(settings_bg)
+        .stroke(Stroke::new(1.0, theme.btn_border));
+    if ui.add(settings_btn).clicked() {
+        app.show_settings_window = !app.show_settings_window;
+        if app.show_settings_window {
+            app.show_palette_window = false;
+        } else {
+            crate::ui::settings::set_hotkey_recording(app, false);
+        }
+        ui.ctx().send_viewport_cmd(ViewportCommand::InnerSize(app.detail_window_size()));
     }
 }
 
@@ -612,7 +643,7 @@ fn render_card(app: &mut ChromaApp, ui: &mut egui::Ui, title: &str, theme: Theme
         }
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            render_copy_button(app, ui, theme, &text_val);
+            render_copy_button(app, ui, theme, title, &text_val);
         });
     });
 }
@@ -631,7 +662,7 @@ fn update_color_from_input(app: &mut ChromaApp, title: &str, text_val: &str) {
     }
 }
 
-fn render_copy_button(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeColors, text_val: &str) {
+fn render_copy_button(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeColors, title: &str, text_val: &str) {
     ui.add_space(8.0);
     let (btn_rect, btn_resp) = ui.allocate_exact_size(Vec2::new(24.0, 24.0), Sense::click());
     let icon_color = if btn_resp.hovered() { Color32::from_rgb(0, 120, 240) } else { theme.text_secondary };
@@ -646,6 +677,23 @@ fn render_copy_button(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeColors
     if btn_resp.clicked() {
         if let Ok(mut clip) = Clipboard::new() {
             let _ = clip.set_text(text_val.to_string());
+        }
+        // 自动复制开启时，手动复制的格式即为下次取色自动复制的格式（格式记忆）
+        if app.auto_copy {
+            let fmt = match title {
+                "HEX" => Some(CopyFormat::Hex),
+                "RGB" => Some(CopyFormat::Rgb),
+                "HSL" => Some(CopyFormat::Hsl),
+                "HSV" => Some(CopyFormat::Hsv),
+                "CMYK" => Some(CopyFormat::Cmyk),
+                _ => None,
+            };
+            if let Some(fmt) = fmt
+                && app.copy_format != fmt
+            {
+                app.copy_format = fmt;
+                app.save_config();
+            }
         }
         let t = get_text(app.lang);
         app.toast_msg = Some((format!("{} ({})", t.copied, text_val), std::time::Instant::now()));
