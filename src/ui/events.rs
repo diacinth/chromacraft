@@ -144,7 +144,7 @@ pub fn start_picking_mode(app: &mut ChromaApp, ctx: &egui::Context) {
 
     // 【关键优化：消除闪烁】
     // 必须“先定位、先改尺寸、先置顶”，最后一步才 Visible(true)
-    // 如果先 Visible，Windows DWM 会在老位置和老尺寸（430x386 主界面）把残影闪现一下！
+    // 如果先 Visible，Windows DWM 会在老位置和老尺寸（430 宽主界面）把残影闪现一下！
     ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(loupe_size.0, loupe_size.1)));
     ctx.send_viewport_cmd(ViewportCommand::OuterPosition(safe_pos));
     ctx.send_viewport_cmd(ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
@@ -158,6 +158,8 @@ pub fn start_picking_mode(app: &mut ChromaApp, ctx: &egui::Context) {
 fn open_detail_window(app: &mut ChromaApp, ctx: &egui::Context) {
     // 若从取色状态直接切回主界面，确保钩子/抓取卸载、穿透关闭
     if app.mode == AppMode::Picking {
+        // 背景选色被其它入口打断：丢弃选色态，避免下次普通取色误写背景
+        app.wcag_bg_pick_active = false;
         #[cfg(target_os = "windows")]
         {
             crate::screen::mouse_hook::stop();

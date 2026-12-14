@@ -42,6 +42,7 @@ pub struct Strings {
     pub settings_pick_section: &'static str,
     pub settings_auto_copy: &'static str,
     pub settings_copy_format: &'static str,
+    pub settings_show_wcag: &'static str,
     pub settings_general_section: &'static str,
     pub settings_language: &'static str,
     pub settings_theme: &'static str,
@@ -54,6 +55,13 @@ pub struct Strings {
     pub settings_about_desc: &'static str,
     pub settings_about_author: &'static str,
     pub settings_about_license: &'static str,
+
+    // WCAG 对比度评级（详情页色卡下方单行）
+    pub wcag_bg_hint: &'static str,
+    pub wcag_pick_bg: &'static str,
+    pub wcag_palette_bg: &'static str,
+    pub wcag_aa_large: &'static str,
+    pub wcag_fail: &'static str,
 
     // 关闭确认弹窗
     pub close_dialog_title: &'static str,
@@ -122,6 +130,7 @@ pub fn get_text(lang: Language) -> Strings {
             settings_pick_section: "取色",
             settings_auto_copy: "取色后自动复制",
             settings_copy_format: "复制格式",
+            settings_show_wcag: "显示 WCAG 对比度评级",
             settings_general_section: "常规",
             settings_language: "语言",
             settings_theme: "主题",
@@ -134,6 +143,12 @@ pub fn get_text(lang: Language) -> Strings {
             settings_about_desc: "跨平台屏幕取色器",
             settings_about_author: "作者",
             settings_about_license: "源码 MIT 许可；内嵌字体 SIL OFL 1.1",
+
+            wcag_bg_hint: "点击选择对比背景色",
+            wcag_pick_bg: "吸管取背景色",
+            wcag_palette_bg: "调色板选背景色",
+            wcag_aa_large: "AA大字",
+            wcag_fail: "不达标",
 
             close_dialog_title: "关闭提示",
             close_option_tray: "最小化到系统托盘，不退出程序",
@@ -193,6 +208,7 @@ pub fn get_text(lang: Language) -> Strings {
             settings_pick_section: "Picking",
             settings_auto_copy: "Auto-copy after picking",
             settings_copy_format: "Copy format",
+            settings_show_wcag: "Show WCAG contrast ratings",
             settings_general_section: "General",
             settings_language: "Language",
             settings_theme: "Theme",
@@ -205,6 +221,12 @@ pub fn get_text(lang: Language) -> Strings {
             settings_about_desc: "Cross-platform screen color picker",
             settings_about_author: "Author",
             settings_about_license: "Source under MIT; embedded font under SIL OFL 1.1",
+
+            wcag_bg_hint: "Click to choose contrast background",
+            wcag_pick_bg: "Pick background color",
+            wcag_palette_bg: "Choose from palette",
+            wcag_aa_large: "AA-L",
+            wcag_fail: "Fail",
 
             close_dialog_title: "Close Options",
             close_option_tray: "Minimize to system tray",

@@ -249,6 +249,23 @@ pub struct AppConfig {
     pub auto_copy: bool,
     #[serde(default)]
     pub copy_format: CopyFormat,
+    // 放大镜采样半径（3=7×7）；旧配置缺失时用默认值
+    #[serde(default = "default_loupe_radius")]
+    pub loupe_radius: i32,
+    // WCAG 对比度评级行（默认关闭，保持原面板高度）
+    #[serde(default)]
+    pub show_wcag: bool,
+    // WCAG 对比背景色（默认黑）
+    #[serde(default = "default_wcag_bg")]
+    pub wcag_bg: ColorModel,
+}
+
+fn default_wcag_bg() -> ColorModel {
+    ColorModel::new(0, 0, 0)
+}
+
+fn default_loupe_radius() -> i32 {
+    3
 }
 
 pub struct ChromaApp {
@@ -294,6 +311,16 @@ pub struct ChromaApp {
     pub hotkey_status: HotkeyStatus,
     pub auto_copy: bool,
     pub copy_format: CopyFormat,
+    // 放大镜采样半径 1..=7（滚轮调档，持久化）
+    pub loupe_radius: i32,
+    // WCAG 对比度评级行开关（设置页可配，默认关）
+    pub show_wcag: bool,
+    // WCAG 对比背景色：吸管/调色板选色只改它，不影响当前取色（持久化）
+    pub wcag_bg: ColorModel,
+    // WCAG 背景选色进行中：吸管取色确认/调色板确定改道写 wcag_bg
+    pub wcag_bg_pick_active: bool,
+    // 方向键连续微调节流：下次允许的步进时刻（首按立即，250ms 后每 50ms 一步）
+    pub arrow_repeat_at: Option<std::time::Instant>,
     pub show_reset_confirm: bool,
 
     pub rgb_cache: (u8, u8, u8),
@@ -339,21 +366,21 @@ impl Default for ChromaApp {
         let initial = ColorModel::new(10, 86, 135);
         let mut history = VecDeque::new();
 
-        let (theme, lang, close_action, hotkey_config, auto_copy, copy_format) = if let Some(cfg) = config {
+        let (theme, lang, close_action, hotkey_config, auto_copy, copy_format, loupe_radius, show_wcag, wcag_bg) = if let Some(cfg) = config {
             for c in cfg.history {
                 history.push_back(c);
             }
             if history.is_empty() {
                 history.push_back(initial);
             }
-            (cfg.theme, cfg.lang, cfg.close_action, cfg.hotkey, cfg.auto_copy, cfg.copy_format)
+            (cfg.theme, cfg.lang, cfg.close_action, cfg.hotkey, cfg.auto_copy, cfg.copy_format, cfg.loupe_radius.clamp(1, 7), cfg.show_wcag, cfg.wcag_bg)
         } else {
             history.push_back(initial);
             history.push_back(ColorModel::new(235, 87, 87));
             history.push_back(ColorModel::new(39, 174, 96));
             history.push_back(ColorModel::new(242, 201, 76));
             history.push_back(ColorModel::new(155, 81, 224));
-            (ThemePreference::Light, Language::Zh, None, HotkeyConfig::default(), false, CopyFormat::default())
+            (ThemePreference::Light, Language::Zh, None, HotkeyConfig::default(), false, CopyFormat::default(), 3, false, ColorModel::new(0, 0, 0))
         };
 
         let active_color = *history.front().unwrap_or(&initial);
@@ -406,6 +433,11 @@ impl Default for ChromaApp {
             hotkey_status: HotkeyStatus::Ok,
             auto_copy,
             copy_format,
+            loupe_radius,
+            show_wcag,
+            wcag_bg,
+            wcag_bg_pick_active: false,
+            arrow_repeat_at: None,
             show_reset_confirm: false,
             rgb_cache: (active_color.r, active_color.g, active_color.b),
             hsv_cache: (h_hsv.round(), s_hsv.round(), v_hsv.round()),
@@ -475,6 +507,9 @@ impl ChromaApp {
             hotkey: self.hotkey_config.clone(),
             auto_copy: self.auto_copy,
             copy_format: self.copy_format,
+            loupe_radius: self.loupe_radius,
+            show_wcag: self.show_wcag,
+            wcag_bg: self.wcag_bg,
         };
 
         if let Ok(json) = serde_json::to_string_pretty(&cfg) {
@@ -607,6 +642,11 @@ impl ChromaApp {
         self.cmyk_cache = color.to_cmyk();
     }
 
+    /// 详情面板高度：基础 386；WCAG 开关开启时加单行对比预览区 16（行高 14 + 上间距 2）
+    pub fn detail_panel_height(&self) -> f32 {
+        386.0 + if self.show_wcag { 16.0 } else { 0.0 }
+    }
+
     pub fn detail_window_size(&self) -> Vec2 {
         // macOS 未授权时额外留出权限引导横幅的高度
         #[allow(unused_mut)]
@@ -615,12 +655,13 @@ impl ChromaApp {
         if !crate::screen::screen_capture_permission::is_granted() {
             extra = 46.0;
         }
+        let h = self.detail_panel_height();
         if self.show_palette_window {
-            Vec2::new(975.0, 386.0 + extra)
+            Vec2::new(975.0, h + extra)
         } else if self.show_settings_window {
-            Vec2::new(790.0, 386.0 + extra)
+            Vec2::new(790.0, h + extra)
         } else {
-            Vec2::new(430.0, 386.0 + extra)
+            Vec2::new(430.0, h + extra)
         }
     }
 

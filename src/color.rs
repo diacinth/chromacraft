@@ -266,6 +266,23 @@ impl ColorModel {
         let b = ((self.b as f32 * factor).clamp(0.0, 255.0)).round() as u8;
         Color32::from_rgb(r, g, b)
     }
+
+    // ================= WCAG =================
+    /// WCAG 相对亮度（sRGB 线性化后加权，0.0-1.0）
+    pub fn relative_luminance(self) -> f64 {
+        let lin = |c: u8| {
+            let c = c as f64 / 255.0;
+            if c <= 0.03928 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * lin(self.r) + 0.7152 * lin(self.g) + 0.0722 * lin(self.b)
+    }
+
+    /// WCAG 对比度（1.0-21.0，对称）
+    pub fn contrast_ratio(self, other: ColorModel) -> f64 {
+        let a = self.relative_luminance();
+        let b = other.relative_luminance();
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
 }
 
 pub struct SwatchMeta {
@@ -404,5 +421,24 @@ mod tests {
         assert_eq!(ColorModel::from_rgb_str("not_a_color"), None);
         assert_eq!(ColorModel::from_hsl_str("hsl(abc, def, ghi)"), None);
         assert_eq!(ColorModel::from_cmyk_str("cmyk(0, 0)"), None);
+    }
+
+    // 5. WCAG 对比度：标准参照值与边界
+    #[test]
+    fn test_wcag_contrast() {
+        let white = ColorModel::new(255, 255, 255);
+        let black = ColorModel::new(0, 0, 0);
+        assert!((white.contrast_ratio(black) - 21.0).abs() < 0.001);
+        assert!((white.contrast_ratio(white) - 1.0).abs() < 0.001);
+        // 对称性
+        let red = ColorModel::new(255, 0, 0);
+        assert!((red.contrast_ratio(white) - white.contrast_ratio(red)).abs() < 1e-9);
+        // 纯红 vs 白 = 4.0（AA 不达），vs 黑 = 5.25（AA）
+        assert!((red.contrast_ratio(white) - 4.0).abs() < 0.01);
+        assert!((red.contrast_ratio(black) - 5.25).abs() < 0.01);
+        // #767676 是 vs 白的 AA 临界色（≈4.54）
+        let gray = ColorModel::new(118, 118, 118);
+        let ratio = gray.contrast_ratio(white);
+        assert!((4.54..4.55).contains(&ratio), "ratio = {ratio}");
     }
 }

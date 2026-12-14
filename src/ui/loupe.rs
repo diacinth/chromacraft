@@ -61,12 +61,22 @@ pub fn render_loupe_view(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeCol
         return;
     }
 
+    // 2. 滚轮调档（采样半径 1..=7，窗口尺寸固定格子变小）与方向键 1px 微调
+    handle_zoom_scroll(app, ui);
+    handle_arrow_nudge(app);
+
     // 3. 抓取屏幕像素；失败（锁屏/安全桌面/连接异常）时保留上一帧颜色，
     // 绘制警示覆盖层并禁止确认，避免把垃圾数据当取色结果
-    let (mouse_x, mouse_y, matrix, capture_ok) = ScreenTracker::get_cursor_pixel_matrix(3);
+    let radius = app.loupe_radius;
+    let (mouse_x, mouse_y, matrix, capture_ok) = ScreenTracker::get_cursor_pixel_matrix(radius);
     let center_color = if capture_ok {
-        app.current_color = matrix[3][3];
-        matrix[3][3]
+        let idx = radius as usize;
+        // 普通取色：预览色实时写 current_color（历史行为）；
+        // WCAG 背景选色态只预览不污染当前色，确认时仅写 wcag_bg
+        if !app.wcag_bg_pick_active {
+            app.current_color = matrix[idx][idx];
+        }
+        matrix[idx][idx]
     } else {
         app.current_color
     };
@@ -95,8 +105,8 @@ pub fn render_loupe_view(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeCol
 
     // 5. 绘制放大镜外框与网格
     draw_loupe_container(ui, theme);
-    draw_pixel_grid(ui, &matrix, theme);
-    draw_color_footer(ui, center_color, app.is_dark_mode(), theme);
+    draw_pixel_grid(ui, &matrix, radius, theme);
+    draw_color_footer(ui, center_color, app.is_dark_mode(), theme, radius);
     if !capture_ok {
         draw_capture_warning(ui, app);
         return;
@@ -104,6 +114,61 @@ pub fn render_loupe_view(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeCol
 
     // 6. 点击确认判定（附带主面板弹出防出界计算）
     check_color_picked(app, ui, center_color, (mouse_x, mouse_y), screen_size, &ctx);
+}
+
+/// 滚轮调节采样半径：上滚 +1 档（采样更多像素、格子更细），下滚 -1 档。
+/// Windows 穿透/X11 grab 下窗口收不到 egui 滚轮，经拦截层槽位回传；
+/// macOS 无拦截层且窗口跟随光标，egui 原生滚轮可达
+fn handle_zoom_scroll(app: &mut ChromaApp, ui: &egui::Ui) {
+    #[allow(unused_mut)]
+    let mut steps = 0i32;
+    #[cfg(target_os = "windows")]
+    {
+        steps += crate::screen::mouse_hook::take_scroll();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        steps += crate::screen::mouse_grab::take_scroll();
+    }
+    // egui 原生滚轮兜底（macOS 主路径；其它平台钩子/抓取未就绪时窗口未穿透也可达）。
+    // 0.38 已无 raw_scroll_delta，改从原始 MouseWheel 事件聚合：每帧只计一档，
+    // 避免 smooth_scroll_delta 跨帧平滑导致一次滚动重复调档
+    let egui_delta: f32 = ui.input(|i| {
+        i.events
+            .iter()
+            .filter_map(|e| match e {
+                egui::Event::MouseWheel { delta, .. } => Some(delta.y),
+                _ => None,
+            })
+            .sum()
+    });
+    if egui_delta != 0.0 {
+        steps += if egui_delta > 0.0 { 1 } else { -1 };
+    }
+    if steps != 0 {
+        let new_radius = (app.loupe_radius + steps).clamp(1, 7);
+        if new_radius != app.loupe_radius {
+            app.loupe_radius = new_radius;
+            app.save_config();
+        }
+    }
+}
+
+/// 方向键 1px 微调：真实 warp 光标（所见即所取）。
+/// 首按立即步进，按住 250ms 后每 50ms 连续一步（与心跳同频）
+fn handle_arrow_nudge(app: &mut ChromaApp) {
+    let (dx, dy) = ScreenTracker::arrow_key_deltas();
+    if dx == 0 && dy == 0 {
+        app.arrow_repeat_at = None;
+        return;
+    }
+    let now = std::time::Instant::now();
+    let due = app.arrow_repeat_at.map(|t| now >= t).unwrap_or(true);
+    if due {
+        ScreenTracker::warp_cursor(dx, dy);
+        let delay = if app.arrow_repeat_at.is_none() { 250 } else { 50 };
+        app.arrow_repeat_at = Some(now + std::time::Duration::from_millis(delay));
+    }
 }
 
 /// 抓取失败时覆盖在放大镜上的警示条（绘制在最后，盖住网格与色值）
@@ -136,6 +201,8 @@ fn check_escape(app: &mut ChromaApp, ui: &mut egui::Ui, ctx: &egui::Context) -> 
         }
         #[cfg(target_os = "linux")]
         crate::screen::mouse_grab::stop();
+        // 取消背景选色：保留原背景色不变
+        app.wcag_bg_pick_active = false;
         if app.initial_launch {
             ctx.send_viewport_cmd(ViewportCommand::Visible(false));
             app.window_visible = false;
@@ -159,15 +226,16 @@ fn draw_loupe_container(ui: &mut egui::Ui, theme: ThemeColors) {
     );
 }
 
-fn draw_pixel_grid(ui: &mut egui::Ui, matrix: &[Vec<ColorModel>], theme: ThemeColors) {
+fn draw_pixel_grid(ui: &mut egui::Ui, matrix: &[Vec<ColorModel>], radius: i32, theme: ThemeColors) {
     ui.vertical_centered(|ui| {
         ui.add_space(8.0);
         let grid_size = 98.0;
+        let side = (radius * 2 + 1) as usize;
         let (grid_rect, _) = ui.allocate_exact_size(Vec2::new(grid_size, grid_size), egui::Sense::hover());
-        let cell_w = grid_size / 7.0;
+        let cell_w = grid_size / side as f32;
 
-        for (r, row_cells) in matrix.iter().enumerate().take(7) {
-            for (c, cell) in row_cells.iter().enumerate().take(7) {
+        for (r, row_cells) in matrix.iter().enumerate().take(side) {
+            for (c, cell) in row_cells.iter().enumerate().take(side) {
                 let cell_rect = Rect::from_min_size(
                     Pos2::new(grid_rect.min.x + c as f32 * cell_w, grid_rect.min.y + r as f32 * cell_w),
                     Vec2::new(cell_w, cell_w),
@@ -183,8 +251,9 @@ fn draw_pixel_grid(ui: &mut egui::Ui, matrix: &[Vec<ColorModel>], theme: ThemeCo
         }
 
         // 中心准星高亮
+        let center = radius as f32;
         let center_cell = Rect::from_min_size(
-            Pos2::new(grid_rect.min.x + 3.0 * cell_w, grid_rect.min.y + 3.0 * cell_w),
+            Pos2::new(grid_rect.min.x + center * cell_w, grid_rect.min.y + center * cell_w),
             Vec2::new(cell_w, cell_w),
         );
         ui.painter().rect_stroke(center_cell.expand(1.0), CornerRadius::ZERO, Stroke::new(1.5, Color32::BLACK), StrokeKind::Outside);
@@ -193,7 +262,7 @@ fn draw_pixel_grid(ui: &mut egui::Ui, matrix: &[Vec<ColorModel>], theme: ThemeCo
     });
 }
 
-fn draw_color_footer(ui: &mut egui::Ui, color: ColorModel, is_dark: bool, theme: ThemeColors) {
+fn draw_color_footer(ui: &mut egui::Ui, color: ColorModel, is_dark: bool, theme: ThemeColors, radius: i32) {
     ui.add_space(8.0);
     ui.horizontal(|ui| {
         ui.add_space(12.0);
@@ -213,6 +282,15 @@ fn draw_color_footer(ui: &mut egui::Ui, color: ColorModel, is_dark: bool, theme:
                 .font(egui::FontId::monospace(13.0))
                 .strong()
                 .color(theme.text_primary),
+        );
+
+        // 采样范围提示（滚轮调档即时反馈；纯数字符号无需翻译）
+        ui.add_space(5.0);
+        let side = radius * 2 + 1;
+        ui.label(
+            RichText::new(format!("{side}×{side}"))
+                .font(egui::FontId::monospace(10.0))
+                .color(theme.text_secondary),
         );
     });
 }
@@ -281,8 +359,15 @@ fn check_color_picked(
         }
         #[cfg(target_os = "linux")]
         crate::screen::mouse_grab::stop();
-        app.set_color(center_color);
-        app.auto_copy_picked();
+        // WCAG 背景选色态：确认只写对比背景色，不改当前色/历史/自动复制
+        if app.wcag_bg_pick_active {
+            app.wcag_bg_pick_active = false;
+            app.wcag_bg = center_color;
+            app.save_config();
+        } else {
+            app.set_color(center_color);
+            app.auto_copy_picked();
+        }
         app.initial_launch = false;
         app.mode = AppMode::Detail;
         app.pick_start_time = None;

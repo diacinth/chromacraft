@@ -18,10 +18,11 @@ pub fn render_detail_view(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeCo
 
     // 模态锁：弹窗开启时，底层全部组件进入 disabled 状态，彻底禁止 hover 与输入
     let is_modal_open = app.show_close_dialog || app.show_reset_confirm;
+    let mut toast_anchor = Pos2::ZERO;
     ui.add_enabled_ui(!is_modal_open, |ui| {
         ui.horizontal_top(|ui| {
             // 左侧主面板
-            ui.allocate_ui(Vec2::new(430.0, 386.0), |ui| {
+            ui.allocate_ui(Vec2::new(430.0, app.detail_panel_height()), |ui| {
                 ui.vertical(|ui| {
                     render_main_title_bar(app, ui, theme, &ctx);
                     ui.add_space(2.0);
@@ -30,14 +31,18 @@ pub fn render_detail_view(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeCo
                     render_history_dots(app, ui);
                     ui.add_space(6.0);
                     render_color_cards_and_strip(app, ui, theme);
+                    // toast 锚点：色卡区底部（WCAG 行上方间隙带），不占布局高度
+                    toast_anchor = ui.cursor().min;
                     render_permission_banner(app, ui);
-                    render_toast(app, ui);
                 });
             });
 
+            // toast 浮层：叠绘在锚点下方留白带，避免与 WCAG 行/窗口底边重叠
+            render_toast_overlay(app, ui, &ctx, toast_anchor);
+
             // 右侧展开面板（调色板与设置互斥，共用展开区）
             if app.show_palette_window {
-                let (sep_rect, _) = ui.allocate_exact_size(Vec2::new(1.0, 386.0), Sense::hover());
+                let (sep_rect, _) = ui.allocate_exact_size(Vec2::new(1.0, app.detail_panel_height()), Sense::hover());
                 ui.painter().rect_filled(sep_rect, CornerRadius::ZERO, theme.border_color);
                 ui.add_space(8.0);
 
@@ -45,7 +50,7 @@ pub fn render_detail_view(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeCo
                     render_palette_panel(app, p_ui, theme);
                 });
             } else if app.show_settings_window {
-                let (sep_rect, _) = ui.allocate_exact_size(Vec2::new(1.0, 386.0), Sense::hover());
+                let (sep_rect, _) = ui.allocate_exact_size(Vec2::new(1.0, app.detail_panel_height()), Sense::hover());
                 ui.painter().rect_filled(sep_rect, CornerRadius::ZERO, theme.border_color);
                 ui.add_space(8.0);
 
@@ -449,6 +454,8 @@ fn render_toolbar(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeColors, ct
             .stroke(Stroke::new(1.0, theme.btn_border));
 
         if ui.add(pick_btn).clicked() {
+            // 普通取色入口：清除 WCAG 背景选色态（含调色板选背景中途改取色）
+            app.wcag_bg_pick_active = false;
             // 统一入口：Wayland 下含 Portal 截图请求与全屏视口切换
             crate::ui::events::start_picking_mode(app, ctx);
         }
@@ -465,6 +472,8 @@ fn render_toolbar(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeColors, ct
             .stroke(Stroke::new(1.0, theme.btn_border));
 
         if ui.add(palette_btn).clicked() {
+            // 普通调色板入口：同上，清除背景选色态
+            app.wcag_bg_pick_active = false;
             app.show_palette_window = !app.show_palette_window;
             if app.show_palette_window {
                 app.show_settings_window = false;
@@ -606,7 +615,77 @@ fn render_color_cards_and_strip(app: &mut ChromaApp, ui: &mut egui::Ui, theme: T
             render_card(app, ui, "HSV", theme);
             ui.add_space(4.0);
             render_card(app, ui, "CMYK", theme);
+            // WCAG 评级行：设置开关开启时才占高（面板高度随之动态扩展）
+            if app.show_wcag {
+                ui.add_space(2.0);
+                render_wcag_rows(app, ui, theme);
+            }
         });
+    });
+}
+
+/// WCAG 对比度单行：可点击背景色块（吸管/调色板选色，只改对比背景）
+/// + 当前色作文字的预览条 + 比值与评级徽章
+fn render_wcag_rows(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeColors) {
+    let t = get_text(app.lang);
+    let ctx = ui.ctx().clone();
+    ui.horizontal(|ui| {
+        // 背景色块：点击弹菜单选择选色方式（hover 提亮边框作可点击暗示）
+        let (chip, chip_resp) = ui.allocate_exact_size(Vec2::new(14.0, 14.0), Sense::click());
+        ui.painter().rect_filled(chip, CornerRadius::same(4), app.wcag_bg.to_color32());
+        let chip_border = if chip_resp.hovered() { Color32::from_rgb(0, 120, 240) } else { theme.card_border };
+        ui.painter().rect_stroke(chip, CornerRadius::same(4), Stroke::new(1.0, chip_border), StrokeKind::Outside);
+        let chip_resp = chip_resp.on_hover_text(t.wcag_bg_hint);
+        egui::Popup::menu(&chip_resp).show(|ui| {
+            if ui.button(t.wcag_pick_bg).clicked() {
+                // 背景吸管：不经全局热键，直接进自绘取色；确认改道写 wcag_bg
+                app.wcag_bg_pick_active = true;
+                crate::ui::events::start_picking_mode(app, &ctx);
+                ui.close();
+            }
+            if ui.button(t.wcag_palette_bg).clicked() {
+                app.wcag_bg_pick_active = true;
+                app.show_palette_window = true;
+                app.show_settings_window = false;
+                crate::ui::settings::set_hotkey_recording(app, false);
+                // 调色板从当前背景色起编（而非当前取色）
+                app.sync_palette_caches_from(app.wcag_bg);
+                ctx.send_viewport_cmd(ViewportCommand::InnerSize(app.detail_window_size()));
+                ui.close();
+            }
+        });
+        ui.add_space(6.0);
+
+        // 预览条：背景色上居中绘制当前色文字（所见即所得的对比效果）
+        let (bar, _) = ui.allocate_exact_size(Vec2::new(120.0, 14.0), Sense::hover());
+        ui.painter().rect_filled(bar, CornerRadius::same(4), app.wcag_bg.to_color32());
+        ui.painter().rect_stroke(bar, CornerRadius::same(4), Stroke::new(1.0, theme.card_border), StrokeKind::Outside);
+        ui.painter().text(
+            bar.center(),
+            egui::Align2::CENTER_CENTER,
+            "Sample Text",
+            egui::FontId::proportional(10.0),
+            app.current_color.to_color32(),
+        );
+        ui.add_space(6.0);
+
+        let ratio = app.current_color.contrast_ratio(app.wcag_bg);
+        ui.label(
+            RichText::new(format!("{ratio:.2}:1"))
+                .font(egui::FontId::monospace(10.5))
+                .color(theme.text_primary),
+        );
+        ui.add_space(4.0);
+        let (badge, color) = if ratio >= 7.0 {
+            ("AAA", Color32::from_rgb(22, 163, 74))
+        } else if ratio >= 4.5 {
+            ("AA", Color32::from_rgb(0, 120, 240))
+        } else if ratio >= 3.0 {
+            (t.wcag_aa_large, Color32::from_rgb(217, 119, 6))
+        } else {
+            (t.wcag_fail, Color32::from_rgb(140, 140, 140))
+        };
+        ui.label(RichText::new(badge).strong().size(10.5).color(color));
     });
 }
 
@@ -730,22 +809,34 @@ fn render_permission_banner(app: &mut ChromaApp, ui: &mut egui::Ui) {
     }
 }
 
-fn render_toast(app: &mut ChromaApp, ui: &mut egui::Ui) {
-    let is_dark = app.is_dark_mode();
-    if let Some((ref msg, time)) = app.toast_msg {
-        if time.elapsed().as_secs_f32() < 2.0 {
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.add_space(14.0);
-                ui.label(
-                    RichText::new(format!("✓ {msg}"))
-                        .color(if is_dark { Color32::from_rgb(72, 199, 116) } else { Color32::from_rgb(16, 124, 65) })
-                        .strong()
-                        .size(12.0),
-                );
-            });
-        } else {
-            app.toast_msg = None;
-        }
+/// toast 浮层：绘制在色卡区底部锚点下方（不占布局高度），2 秒自动消失；
+/// WCAG 行开启时落在其与色卡的间隙带，关闭时落在面板底部留白带
+fn render_toast_overlay(app: &mut ChromaApp, ui: &egui::Ui, ctx: &egui::Context, anchor: Pos2) {
+    let Some((msg, time)) = app.toast_msg.as_ref() else { return };
+    if time.elapsed().as_secs_f32() >= 2.0 {
+        app.toast_msg = None;
+        return;
     }
+    let font = egui::FontId::proportional(12.0);
+    let color = if app.is_dark_mode() { Color32::from_rgb(72, 199, 116) } else { Color32::from_rgb(16, 124, 65) };
+    let text = format!("✓ {msg}");
+    let galley = ctx.fonts_mut(|f| f.layout_no_wrap(text.clone(), font, color));
+    let pos = Pos2::new(anchor.x + 14.0, anchor.y + 1.0);
+    // WCAG 行开启时间隙带仅容一行小字：胶囊底衬盖住下方行顶，避免文字交叠
+    if app.show_wcag {
+        // 底衬用面板背景色（与 ThemeColors.bg_color 一致），视觉上无缝
+        let bg = if app.is_dark_mode() { Color32::from_rgb(32, 34, 38) } else { Color32::from_rgb(243, 246, 251) };
+        let cap = Rect::from_min_size(
+            Pos2::new(pos.x - 5.0, pos.y - 1.0),
+            galley.size() + Vec2::new(10.0, 2.0),
+        );
+        ui.painter().rect_filled(cap, CornerRadius::same(7), bg);
+        let small = egui::FontId::proportional(10.5);
+        let galley = ctx.fonts_mut(|f| f.layout_no_wrap(text, small, color));
+        ui.painter().galley(pos, galley, color);
+    } else {
+        ui.painter().galley(pos, galley, color);
+    }
+    // 到期帧主动重绘，保证准时消失
+    ctx.request_repaint_after(Duration::from_secs_f32(2.0 - time.elapsed().as_secs_f32()));
 }

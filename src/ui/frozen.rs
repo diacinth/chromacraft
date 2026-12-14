@@ -14,13 +14,21 @@ pub fn render_wayland_picking(app: &mut ChromaApp, ui: &mut egui::Ui, _theme: Th
 
     match crate::portal::take_pick_result() {
         Some(Ok(c)) => {
-            // 系统取色 UI 已完成瞄准，拿到颜色即结束
-            app.set_color(c);
-            app.auto_copy_picked();
+            // 系统取色 UI 已完成瞄准，拿到颜色即结束；
+            // WCAG 背景选色态：只写对比背景色，不改当前色/历史/自动复制
+            if app.wcag_bg_pick_active {
+                app.wcag_bg_pick_active = false;
+                app.wcag_bg = c;
+                app.save_config();
+            } else {
+                app.set_color(c);
+                app.auto_copy_picked();
+            }
             exit_to_detail(app, &ctx);
         }
         Some(Err(())) => {
-            // 用户在系统取色器里取消 / portal 不可用
+            // 用户在系统取色器里取消 / portal 不可用；背景选色态一并丢弃
+            app.wcag_bg_pick_active = false;
             let t = crate::i18n::get_text(app.lang);
             app.toast_msg = Some((t.portal_failed.to_string(), std::time::Instant::now()));
             exit_to_detail(app, &ctx);

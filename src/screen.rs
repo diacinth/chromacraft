@@ -11,7 +11,7 @@ pub mod mouse_hook {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CallNextHookEx, DispatchMessageW, GetMessageW, PostThreadMessageW, SetWindowsHookExW,
         TranslateMessage, UnhookWindowsHookEx, MSG, MSLLHOOKSTRUCT, WH_MOUSE_LL, WM_LBUTTONDOWN,
-        WM_LBUTTONUP, WM_QUIT,
+        WM_LBUTTONUP, WM_MOUSEWHEEL, WM_QUIT,
     };
 
     // 钩子句柄（钩子线程写入，主线程卸载时读取）
@@ -24,6 +24,8 @@ pub mod mouse_hook {
     static CLICK_RX: OnceLock<Mutex<Receiver<(i32, i32)>>> = OnceLock::new();
     // 左键是否已被钩子吞掉（用于配对吞掉对应的抬起事件）
     static SWALLOWED_DOWN: AtomicBool = AtomicBool::new(false);
+    // 滚轮档位增量累积（上滚 +1 / 下滚 -1）：穿透态窗口收不到 egui 滚轮，经钩子回传
+    static SCROLL: AtomicI32 = AtomicI32::new(0);
 
     /// 取色开始时调用：启动专用线程安装 WH_MOUSE_LL 低级鼠标钩子。
     /// 取色期间左键按下/抬起被拦截（不再穿透到下层窗口），点击坐标经通道回传。
@@ -83,8 +85,9 @@ pub mod mouse_hook {
                 PostThreadMessageW(tid as u32, WM_QUIT, 0, 0);
             }
         }
-        // 排空残留点击，避免下次取色误触发
+        // 排空残留点击与滚轮，避免下次取色误触发
         while try_recv_click().is_ok() {}
+        SCROLL.store(0, Ordering::SeqCst);
     }
 
     /// UI 线程非阻塞取回被拦截的左键点击坐标
@@ -96,6 +99,11 @@ pub mod mouse_hook {
             .map_err(|_| ())?
             .try_recv()
             .map_err(|_| ())
+    }
+
+    /// UI 线程取回滚轮档位增量（消费式；上滚为正）
+    pub fn take_scroll() -> i32 {
+        SCROLL.swap(0, Ordering::SeqCst)
     }
 
     unsafe extern "system" fn ll_mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -113,6 +121,17 @@ pub mod mouse_hook {
                     if SWALLOWED_DOWN.swap(false, Ordering::SeqCst) => {
                         return 1; // 吞掉配对的抬起
                     }
+                WM_MOUSEWHEEL => {
+                    // mouseData 高 16 位为带符号滚动量（WHEEL_DELTA=120 的倍数）；
+                    // 记档位后吞掉：取色期间滚轮专用于调档，不再穿透滚动下层窗口
+                    // （与左键拦截语义一致；高精度滚轮不足一格的余量忽略）
+                    let delta = ((info.mouseData >> 16) & 0xFFFF) as u16 as i16 as i32;
+                    let steps = delta / 120;
+                    if steps != 0 {
+                        SCROLL.fetch_add(steps, Ordering::SeqCst);
+                    }
+                    return 1;
+                }
                 _ => {}
             }
         }
@@ -164,7 +183,7 @@ pub(crate) mod x11_conn {
 /// 仅 X11 生效；Wayland 无全局抓取能力，回退到轮询判定。
 #[cfg(target_os = "linux")]
 pub mod mouse_grab {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
     use std::sync::{Mutex, OnceLock};
     use x11rb::connection::Connection;
     use x11rb::protocol::Event;
@@ -173,6 +192,8 @@ pub mod mouse_grab {
     static GRABBED: AtomicBool = AtomicBool::new(false);
     static CLICK: OnceLock<Mutex<Option<(i32, i32)>>> = OnceLock::new();
     static ESC: AtomicBool = AtomicBool::new(false);
+    // 滚轮档位增量累积（X11 滚轮即 ButtonPress 4/5，已被 grab 独占）
+    static SCROLL: AtomicI32 = AtomicI32::new(0);
 
     // evdev 标准键码（与 X11 keycode 无关，不受键位映射影响）
     const KEY_ESC: u16 = 1;
@@ -280,6 +301,7 @@ pub mod mouse_grab {
             if let Ok(mut slot) = click_slot().lock() {
                 *slot = None;
             }
+            SCROLL.store(0, Ordering::SeqCst);
             GRABBED.store(true, Ordering::SeqCst);
         }
     }
@@ -303,22 +325,36 @@ pub mod mouse_grab {
         if let Ok(mut slot) = click_slot().lock() {
             *slot = None;
         }
+        SCROLL.store(0, Ordering::SeqCst);
     }
 
     /// 非阻塞取回被拦截的左键点击坐标（顺带消费全部积压事件）
     pub fn try_recv_click() -> Option<(i32, i32)> {
         let _ = super::x11_conn::with_conn(|conn, _screen| {
             while let Ok(Some(event)) = conn.poll_for_event() {
-                if let Event::ButtonPress(press) = event
-                    && press.detail == 1
-                    && let Ok(mut slot) = click_slot().lock()
-                {
-                    *slot = Some((press.root_x as i32, press.root_y as i32));
+                if let Event::ButtonPress(press) = event {
+                    match press.detail {
+                        1 => {
+                            if let Ok(mut slot) = click_slot().lock() {
+                                *slot = Some((press.root_x as i32, press.root_y as i32));
+                            }
+                        }
+                        // 滚轮：4=上滚 5=下滚；grab 已独占，消费后不再泄漏给下层
+                        4 => { SCROLL.fetch_add(1, Ordering::SeqCst); }
+                        5 => { SCROLL.fetch_add(-1, Ordering::SeqCst); }
+                        _ => {}
+                    }
                 }
             }
             Some(())
         });
         click_slot().lock().ok()?.take()
+    }
+
+    /// UI 线程取回滚轮档位增量（消费式；上滚为正）。
+    /// 滚轮事件经 try_recv_click 的事件泵入槽，这里只取结果
+    pub fn take_scroll() -> i32 {
+        SCROLL.swap(0, Ordering::SeqCst)
     }
 }
 
@@ -411,6 +447,88 @@ impl ScreenTracker {
                 Some((reply.root_x as i32, reply.root_y as i32))
             })
             .unwrap_or((0, 0))
+        }
+
+        #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+        (0, 0)
+    }
+
+    /// 光标相对移动（取色态方向键 1px 微调）：读当前坐标后绝对定位。
+    /// Wayland 下 X11 warp 只动 XWayland 内部指针，无意义，直接 no-op
+    pub fn warp_cursor(dx: i32, dy: i32) {
+        let (x, y) = Self::get_cursor_pos();
+        let (nx, ny) = (x + dx, y + dy);
+
+        #[cfg(target_os = "windows")]
+        unsafe {
+            use windows_sys::Win32::UI::WindowsAndMessaging::SetCursorPos;
+            SetCursorPos(nx, ny);
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            use core_graphics::display::{CGDisplay, CGPoint};
+            let _ = CGDisplay::warp_mouse_cursor_position(CGPoint::new(nx as f64, ny as f64));
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            // warp_pointer 属 xproto::ConnectionExt（文件头已引入），flush 属 Connection trait
+            use x11rb::connection::Connection;
+            if wayland_session::is_wayland() {
+                return;
+            }
+            let _ = x11_conn::with_conn(|conn, screen| {
+                conn.warp_pointer(x11rb::NONE, screen.root, 0, 0, 0, 0, nx as i16, ny as i16).ok()?;
+                conn.flush().ok()?;
+                Some(())
+            });
+        }
+    }
+
+    /// 全局方向键按住检测（取色窗无焦点/穿透，egui 收不到按键）：
+    /// 返回本帧应移动的 (dx, dy)，每键 1px，反向同按抵消
+    pub fn arrow_key_deltas() -> (i32, i32) {
+        #[cfg(target_os = "windows")]
+        unsafe {
+            use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+                GetAsyncKeyState, VK_DOWN, VK_LEFT, VK_RIGHT, VK_UP,
+            };
+            let down = |vk: u16| (GetAsyncKeyState(vk as i32) as i16) < 0;
+            (
+                down(VK_RIGHT) as i32 - down(VK_LEFT) as i32,
+                down(VK_DOWN) as i32 - down(VK_UP) as i32,
+            )
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            use core_graphics::event_source::CGEventSourceStateID;
+            // macOS 虚拟键码：左 123 / 右 124 / 下 125 / 上 126
+            let down = |key: u16| unsafe {
+                CGEventSourceKeyState(CGEventSourceStateID::CombinedSessionState, key)
+            };
+            return (
+                down(124) as i32 - down(123) as i32,
+                down(125) as i32 - down(126) as i32,
+            );
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            // evdev 键码：左 105 / 上 103 / 右 106 / 下 108；X keycode = evdev + 8
+            return x11_conn::with_conn(|conn, _screen| {
+                let reply = conn.query_keymap().ok()?.reply().ok()?;
+                let down = |evdev: usize| {
+                    let kc = evdev + 8;
+                    (reply.keys[kc / 8] & (1 << (kc % 8))) != 0
+                };
+                Some((
+                    down(106) as i32 - down(105) as i32,
+                    down(108) as i32 - down(103) as i32,
+                ))
+            })
+            .unwrap_or((0, 0));
         }
 
         #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]

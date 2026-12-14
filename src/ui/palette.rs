@@ -81,9 +81,16 @@ pub fn render_palette_panel(app: &mut ChromaApp, ui: &mut egui::Ui, theme: Theme
     app.cmyk_cache = state.cmyk;
 
     if apply_color {
-        app.set_color(state.temp_c);
+        // WCAG 背景选色态：确定只写对比背景色，不改当前色/历史
+        if app.wcag_bg_pick_active {
+            app.wcag_bg = state.temp_c;
+            app.save_config();
+        } else {
+            app.set_color(state.temp_c);
+        }
     }
     if close_dialog {
+        app.wcag_bg_pick_active = false;
         app.show_palette_window = false;
         ctx.send_viewport_cmd(ViewportCommand::InnerSize(app.detail_window_size()));
     }
@@ -215,16 +222,19 @@ fn draw_input_controls(
 ) {
     let p_t = get_text(lang);
 
+    // CMYK 比三滑条模式多一行：压缩预览条与行距吸收增量，面板总高不变、底部按钮不被裁切
+    let cmyk_mode = *input_mode == PaletteInputMode::Cmyk;
     ui.vertical(|p_ui| {
-        let (c_preview, _) = p_ui.allocate_exact_size(Vec2::new(235.0, 22.0), egui::Sense::hover());
+        let preview_h = if cmyk_mode { 16.0 } else { 22.0 };
+        let (c_preview, _) = p_ui.allocate_exact_size(Vec2::new(235.0, preview_h), egui::Sense::hover());
         p_ui.painter().rect_filled(c_preview, CornerRadius::same(4), state.temp_c.to_color32());
         p_ui.painter().rect_stroke(c_preview, CornerRadius::same(4), Stroke::new(1.0, Color32::from_black_alpha(40)), StrokeKind::Outside);
 
-        p_ui.add_space(3.0);
+        p_ui.add_space(if cmyk_mode { 2.0 } else { 3.0 });
 
         egui::Grid::new("palette_controls_grid_compact")
             .min_col_width(45.0)
-            .spacing([6.0, 2.5])
+            .spacing([6.0, if cmyk_mode { 1.0 } else { 2.5 }])
             .show(p_ui, |g_ui| {
                 // HEX 行
                 g_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

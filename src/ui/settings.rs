@@ -11,7 +11,7 @@ use global_hotkey::hotkey::{Code, Modifiers};
 pub fn render_settings_panel(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeColors) {
     let ctx = ui.ctx().clone();
 
-    ui.allocate_ui(Vec2::new(ui.available_width(), 386.0), |ui| {
+    ui.allocate_ui(Vec2::new(ui.available_width(), app.detail_panel_height()), |ui| {
         // 标题栏（固定行高：horizontal_centered 会占满剩余高度，必须先限高）
         ui.allocate_ui(Vec2::new(ui.available_width(), 28.0), |ui| {
             ui.horizontal_centered(|ui| {
@@ -315,6 +315,7 @@ fn render_pick_section(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeColor
         app.save_config();
     }
 
+    // 复制格式与自动复制强相关，紧跟其后
     ui.horizontal(|ui| {
         ui.label(RichText::new(get_text(app.lang).settings_copy_format).size(12.0).color(theme.text_primary));
         ui.add_space(6.0);
@@ -332,6 +333,15 @@ fn render_pick_section(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeColor
                 }
             });
     });
+
+    // WCAG 评级行开关：切换即时扩/缩面板高度（左侧色卡下方单行随开关显隐）
+    if ui
+        .checkbox(&mut app.show_wcag, RichText::new(get_text(app.lang).settings_show_wcag).size(12.0).color(theme.text_primary))
+        .changed()
+    {
+        app.save_config();
+        ui.ctx().send_viewport_cmd(ViewportCommand::InnerSize(app.detail_window_size()));
+    }
 }
 
 fn render_general_section(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeColors) {
@@ -495,6 +505,10 @@ pub fn reset_to_defaults(app: &mut ChromaApp) {
     app.close_action = None;
     app.auto_copy = false;
     app.copy_format = CopyFormat::default();
+    app.loupe_radius = 3;
+    app.show_wcag = false;
+    app.wcag_bg = crate::color::ColorModel::new(0, 0, 0);
+    app.wcag_bg_pick_active = false;
     app.hotkey_error = None;
     set_hotkey_recording(app, false);
     apply_hotkey_change(app, HotkeyConfig::default());
