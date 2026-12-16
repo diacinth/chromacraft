@@ -793,16 +793,16 @@ impl ScreenTracker {
             let down = |key: u16| unsafe {
                 CGEventSourceKeyState(CGEventSourceStateID::CombinedSessionState, key)
             };
-            return (
+            (
                 down(124) as i32 - down(123) as i32,
                 down(125) as i32 - down(126) as i32,
-            );
+            )
         }
 
         #[cfg(target_os = "linux")]
         {
             // evdev key codes: left 105 / up 103 / right 106 / down 108; X keycode = evdev + 8
-            return x11_conn::with_conn(|conn, _screen| {
+            x11_conn::with_conn(|conn, _screen| {
                 let reply = conn.query_keymap().ok()?.reply().ok()?;
                 let down = |evdev: usize| {
                     let kc = evdev + 8;
@@ -813,7 +813,7 @@ impl ScreenTracker {
                     down(108) as i32 - down(103) as i32,
                 ))
             })
-            .unwrap_or((0, 0));
+            .unwrap_or((0, 0))
         }
 
         #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
