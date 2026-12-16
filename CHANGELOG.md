@@ -4,7 +4,7 @@ All notable changes to this project are documented in this file. The format foll
 
 本项目的所有显著变更记录于此文件，格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-## [Unreleased]
+## [0.10.0] - 2026-12-16
 
 ### Added
 - History palette expanded from 7 to 20 colors (smaller swatches fit on one row; the oldest is evicted when full) plus export: the ⤓ button on the history row exports .gpl (GIMP/Krita palette) or a HEX list .txt via a non-blocking background file dialog with success/failure toasts (Linux uses xdg-portal, no GTK dependency)
@@ -120,7 +120,7 @@ All notable changes to this project are documented in this file. The format foll
 - Linux `ESC` 硬件事件监听需 `/dev/input` 读权限，无权限时自动回退轮询
 - macOS 产物未做 Apple 公证，首次打开需右键 → 打开绕过 Gatekeeper
 
-[Unreleased]: https://github.com/diacinth/chromacraft/compare/v0.9.0...HEAD
+[0.10.0]: https://github.com/diacinth/chromacraft/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/diacinth/chromacraft/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/diacinth/chromacraft/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/diacinth/chromacraft/compare/v0.6.0...v0.7.0
