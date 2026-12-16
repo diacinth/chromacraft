@@ -4,7 +4,7 @@ use crate::i18n::{get_text, Language};
 use crate::theme::ThemeColors;
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, RichText, Stroke, StrokeKind, Vec2, ViewportCommand};
 
-/// 聚合临时调色板数据，彻底消除函数多参警告 (S107)
+/// Aggregated transient palette state passed between the render helpers
 pub struct PaletteState {
     pub temp_c: ColorModel,
     pub rgb: (u8, u8, u8),
@@ -46,12 +46,12 @@ pub fn render_palette_panel(app: &mut ChromaApp, ui: &mut egui::Ui, theme: Theme
     let mut apply_color = false;
     let mut close_dialog = false;
 
-    // 1. 标题栏
+    // Title bar
     render_palette_title_bar(ui, state.temp_c, app.is_dark_mode(), theme, p_t.palette_window_title, &ctx, &mut close_dialog);
 
     ui.add_space(2.0);
 
-    // 2. 2D 色谱区 + 亮度条 + 参数输入
+    // 2D spectrum board + value slider + parameter inputs
     ui.horizontal(|p_ui| {
         draw_2d_spectrum_board(p_ui, theme, &mut state);
         p_ui.add_space(8.0);
@@ -62,17 +62,17 @@ pub fn render_palette_panel(app: &mut ChromaApp, ui: &mut egui::Ui, theme: Theme
 
     ui.add_space(4.0);
 
-    // 3. 预设基本色列表
+    // Preset basic color swatches
     draw_basic_swatches(ui, theme, app.lang, app.is_dark_mode(), &mut state);
 
     ui.add_space(4.0);
     ui.separator();
     ui.add_space(4.0);
 
-    // 4. 底部确定与取消按钮
+    // Bottom OK / Cancel buttons
     draw_bottom_actions(ui, theme, p_t.ok_btn, p_t.cancel_btn, &mut apply_color, &mut close_dialog);
 
-    // 同步回 App
+    // Sync back to the app
     app.palette_input_mode = input_mode;
     app.temp_palette_color = state.temp_c;
     app.rgb_cache = state.rgb;
@@ -81,7 +81,8 @@ pub fn render_palette_panel(app: &mut ChromaApp, ui: &mut egui::Ui, theme: Theme
     app.cmyk_cache = state.cmyk;
 
     if apply_color {
-        // WCAG 背景选色态：确定只写对比背景色，不改当前色/历史
+        // WCAG background mode: OK writes only the comparison background,
+        // never the current color / history
         if app.wcag_bg_pick_active {
             app.wcag_bg = state.temp_c;
             app.save_config();
@@ -212,7 +213,6 @@ fn draw_luminance_slider(ui: &mut egui::Ui, theme: ThemeColors, state: &mut Pale
         }
 }
 
-/// 只有 5 个参数，完全符合 S107
 fn draw_input_controls(
     ui: &mut egui::Ui,
     theme: ThemeColors,
@@ -222,7 +222,9 @@ fn draw_input_controls(
 ) {
     let p_t = get_text(lang);
 
-    // CMYK 比三滑条模式多一行：压缩预览条与行距吸收增量，面板总高不变、底部按钮不被裁切
+    // CMYK adds one row over the three-slider modes: tighten the preview bar
+    // and row spacing to absorb it, keeping the panel height and bottom
+    // buttons unchanged
     let cmyk_mode = *input_mode == PaletteInputMode::Cmyk;
     ui.vertical(|p_ui| {
         let preview_h = if cmyk_mode { 16.0 } else { 22.0 };
@@ -236,7 +238,7 @@ fn draw_input_controls(
             .min_col_width(45.0)
             .spacing([6.0, if cmyk_mode { 1.0 } else { 2.5 }])
             .show(p_ui, |g_ui| {
-                // HEX 行
+                // HEX row
                 g_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(RichText::new("HEX:").strong().size(12.0).color(theme.text_primary));
                 });
@@ -247,7 +249,7 @@ fn draw_input_controls(
                     }
                 g_ui.end_row();
 
-                // 模式下拉行
+                // Mode dropdown row
                 g_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(RichText::new(p_t.mode_label).size(12.0).color(theme.text_secondary));
                 });
@@ -405,7 +407,6 @@ fn render_cmyk_sliders(g_ui: &mut egui::Ui, theme: ThemeColors, lang: Language, 
     }
 }
 
-/// 只有 5 个参数，且内部循环认知复杂度降为 2
 fn draw_basic_swatches(
     ui: &mut egui::Ui,
     _theme: ThemeColors,
@@ -432,7 +433,6 @@ fn draw_basic_swatches(
     });
 }
 
-/// 拆出单个色块渲染，认知复杂度为 3
 fn render_single_swatch(
     g_ui: &mut egui::Ui,
     meta: &SwatchMeta,

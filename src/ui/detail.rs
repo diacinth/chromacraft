@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub fn render_detail_view(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeColors) {
-    // 导出结果轮询：到达即弹 toast（失败也走统一浮层，与已复制提示同风格）
+    // Poll the export result: show a toast on arrival (failures use the same overlay style)
     poll_export_result(app);
     let ctx = ui.ctx().clone();
     let win_size = app.detail_window_size();
@@ -19,12 +19,13 @@ pub fn render_detail_view(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeCo
     ui.painter().rect_filled(full_rect, CornerRadius::same(8), theme.bg_color);
     ui.painter().rect_stroke(full_rect, CornerRadius::same(8), Stroke::new(1.0, theme.border_color), StrokeKind::Outside);
 
-    // 模态锁：弹窗开启时，底层全部组件进入 disabled 状态，彻底禁止 hover 与输入
+    // Modal lock: while a dialog is open, all underlying widgets are disabled
+    // (no hover, no input)
     let is_modal_open = app.show_close_dialog || app.show_reset_confirm || app.show_update_dialog;
     let mut toast_anchor = Pos2::ZERO;
     ui.add_enabled_ui(!is_modal_open, |ui| {
         ui.horizontal_top(|ui| {
-            // 左侧主面板
+            // Left main panel
             ui.allocate_ui(Vec2::new(430.0, app.detail_panel_height()), |ui| {
                 ui.vertical(|ui| {
                     render_main_title_bar(app, ui, theme, &ctx);
@@ -34,16 +35,18 @@ pub fn render_detail_view(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeCo
                     render_history_dots(app, ui);
                     ui.add_space(6.0);
                     render_color_cards_and_strip(app, ui, theme);
-                    // toast 锚点：色卡区底部（WCAG 行上方间隙带），不占布局高度
+                    // Toast anchor: bottom of the color-card area (gap above the
+                    // WCAG row); takes no layout height
                     toast_anchor = ui.cursor().min;
                     render_permission_banner(app, ui);
                 });
             });
 
-            // toast 浮层：叠绘在锚点下方留白带，避免与 WCAG 行/窗口底边重叠
+            // Toast overlay: painted below the anchor in the gap so it never
+            // overlaps the WCAG row or the window edge
             render_toast_overlay(app, ui, &ctx, toast_anchor);
 
-            // 右侧展开面板（调色板与设置互斥，共用展开区）
+            // Right expansion panel (palette and settings are mutually exclusive)
             if app.show_palette_window {
                 let (sep_rect, _) = ui.allocate_exact_size(Vec2::new(1.0, app.detail_panel_height()), Sense::hover());
                 ui.painter().rect_filled(sep_rect, CornerRadius::ZERO, theme.border_color);
@@ -64,7 +67,7 @@ pub fn render_detail_view(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeCo
         });
     });
 
-    // 模态确认层 (全屏物理遮罩 + 焦点保持，无死锁设计)
+    // Modal layer (full-window physical backdrop + focus flash)
     if app.show_close_dialog {
         render_close_dialog(app, ui, &ctx, full_rect);
     } else if app.show_reset_confirm {
@@ -98,13 +101,13 @@ fn render_main_title_bar(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeCol
         ui.label(RichText::new(t.app_name).strong().size(12.5).color(theme.text_primary));
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            // 关闭按钮
+            // Close button
             let (close_rect, close_resp) = ui.allocate_exact_size(Vec2::new(38.0, 28.0), Sense::click());
             let close_bg = if close_resp.hovered() { theme.close_btn_hover } else { Color32::TRANSPARENT };
             let close_fg = if close_resp.hovered() { Color32::WHITE } else { theme.text_secondary };
             ui.painter().rect_filled(close_rect, CornerRadius { nw: 0, ne: 8, sw: 0, se: 0 }, close_bg);
 
-            // 已记住关闭行为时，右键可临时重新选择
+            // With a remembered close action, right-click re-opens the chooser
             if close_resp.hovered() && app.close_action.is_some() {
                 let hint = match app.lang {
                     Language::Zh => "右键：重新选择关闭行为",
@@ -118,8 +121,8 @@ fn render_main_title_bar(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeCol
             ui.painter().line_segment([Pos2::new(c.x - 4.5, c.y + 4.5), Pos2::new(c.x + 4.5, c.y - 4.5)], Stroke::new(1.2, close_fg));
 
             if close_resp.clicked_by(egui::PointerButton::Secondary) {
-                // 右键关闭按钮：重新弹窗选择；勾选“记住”更新配置，
-                // 不勾选则清除已记住行为（回到每次询问）
+                // Right-click on close: ask again; "remember" checked updates
+                // the stored action, unchecked clears it (ask every time)
                 app.close_choice_overridden = true;
                 app.temp_close_choice = app.close_action.unwrap_or(CloseAction::MinimizeToTray);
                 app.remember_close_choice = app.close_action.is_none();
@@ -128,7 +131,7 @@ fn render_main_title_bar(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeCol
                 handle_close_button_clicked(app, ctx);
             }
 
-            // 最小化按钮
+            // Minimize button
             let (min_rect, min_resp) = ui.allocate_exact_size(Vec2::new(38.0, 28.0), Sense::click());
             let min_bg = if min_resp.hovered() { theme.min_btn_hover } else { Color32::TRANSPARENT };
             ui.painter().rect_filled(min_rect, CornerRadius::ZERO, min_bg);
@@ -145,7 +148,7 @@ fn render_main_title_bar(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeCol
 
 fn handle_close_button_clicked(app: &mut ChromaApp, ctx: &egui::Context) {
     if app.close_choice_overridden {
-        // 右键触发的重选尚未完成：继续弹窗决策
+        // A right-click re-choose is still pending: keep asking
         app.show_close_dialog = true;
         return;
     }
@@ -164,33 +167,34 @@ fn render_close_dialog(app: &mut ChromaApp, ui: &mut egui::Ui, ctx: &egui::Conte
     let mut close_dialog = false;
     let mut confirm = false;
 
-    // 键盘支持：ESC 取消
+    // Keyboard: ESC cancels
     if ctx.input(|i| i.key_pressed(Key::Escape)) {
         app.show_close_dialog = false;
         app.close_choice_overridden = false;
         return;
     }
 
-    // 1. 在当前 ui 上分配全屏交互区域吞噬点击事件（绝不嵌套额外窗口，杜绝 Deadlock）
+    // Allocate a full-window interaction area on the current ui to swallow
+    // clicks (no nested viewport windows, so no deadlock is possible)
     let backdrop_color = if is_dark {
         Color32::from_black_alpha(155)
     } else {
         Color32::from_black_alpha(85)
     };
 
-    // 使用 LayerId 在 Middle 层画遮罩并截断点击
+    // Paint the backdrop on a Middle layer and intercept clicks there
     let backdrop_layer = egui::LayerId::new(egui::Order::Middle, egui::Id::NULL.with("backdrop"));
     let painter = ctx.layer_painter(backdrop_layer);
     painter.rect_filled(full_rect, CornerRadius::same(8), backdrop_color);
 
-    // 检查背景点击以触发聚焦高光
+    // Backdrop clicks trigger the focus flash
     let bg_resp = ui.interact(full_rect, egui::Id::NULL.with("modal_barrier"), Sense::click());
     if bg_resp.clicked() {
         app.modal_flash_until = Some(Instant::now() + Duration::from_millis(250));
         ctx.request_repaint();
     }
 
-    // 2. 判断是否处于高光状态
+    // Whether the focus flash is active
     let is_flashing = if let Some(until) = app.modal_flash_until {
         if Instant::now() < until {
             ctx.request_repaint();
@@ -204,7 +208,7 @@ fn render_close_dialog(app: &mut ChromaApp, ui: &mut egui::Ui, ctx: &egui::Conte
     };
 
     let border_color = if is_flashing {
-        Color32::from_rgb(0, 120, 240) // 点击背景时的聚焦高光蓝
+        Color32::from_rgb(0, 120, 240) // focus-highlight blue on backdrop click
     } else if is_dark {
         Color32::from_white_alpha(35)
     } else {
@@ -212,7 +216,7 @@ fn render_close_dialog(app: &mut ChromaApp, ui: &mut egui::Ui, ctx: &egui::Conte
     };
     let border_width = if is_flashing { 1.8 } else { 1.0 };
 
-    // 3. 唯一的模态内容窗口
+    // The single modal content window
     egui::Window::new("##close_confirm_modal")
         .title_bar(false)
         .collapsible(false)
@@ -228,7 +232,7 @@ fn render_close_dialog(app: &mut ChromaApp, ui: &mut egui::Ui, ctx: &egui::Conte
                 .inner_margin(egui::Margin::symmetric(20, 16)),
         )
         .show(ctx, |ui| {
-            // 顶栏：应用主色圆点 + 标题 + 右上角微关闭
+            // Top bar: current-color dot + title + small close button
             ui.horizontal(|ui| {
                 let (dot_rect, _) = ui.allocate_exact_size(Vec2::new(10.0, 10.0), Sense::hover());
                 ui.painter().circle_filled(dot_rect.center(), 5.0, app.current_color.to_color32());
@@ -249,7 +253,7 @@ fn render_close_dialog(app: &mut ChromaApp, ui: &mut egui::Ui, ctx: &egui::Conte
 
             ui.add_space(12.0);
 
-            // 卡片 1：最小化到托盘
+            // Choice card 1: minimize to tray
             let tray_sub = match app.lang {
                 Language::Zh => "常驻后台托盘，按快捷键随时唤起",
                 Language::En => "Keep running in tray, wake up via hotkey",
@@ -266,7 +270,7 @@ fn render_close_dialog(app: &mut ChromaApp, ui: &mut egui::Ui, ctx: &egui::Conte
 
             ui.add_space(8.0);
 
-            // 卡片 2：彻底退出
+            // Choice card 2: quit completely
             let quit_sub = match app.lang {
                 Language::Zh => "关闭后台监听并释放全部系统内存",
                 Language::En => "Exit process completely and free memory",
@@ -283,13 +287,13 @@ fn render_close_dialog(app: &mut ChromaApp, ui: &mut egui::Ui, ctx: &egui::Conte
 
             ui.add_space(14.0);
 
-            // 贯通对齐的轻量分割线
+            // Full-width light divider
             let (sep_rect, _) = ui.allocate_exact_size(Vec2::new(312.0, 1.0), Sense::hover());
             ui.painter().rect_filled(sep_rect, CornerRadius::ZERO, if is_dark { Color32::from_white_alpha(15) } else { Color32::from_black_alpha(14) });
 
             ui.add_space(10.0);
 
-            // 底部操作区
+            // Bottom action row
             ui.horizontal(|ui| {
                 ui.checkbox(
                     &mut app.remember_close_choice,
@@ -328,7 +332,8 @@ fn render_close_dialog(app: &mut ChromaApp, ui: &mut egui::Ui, ctx: &egui::Conte
         });
 
     if confirm {
-        // 勾选“记住”：写入所选行为；不勾选：清除已记住行为（下次关闭重新询问）
+        // "Remember" checked: store the chosen action; unchecked: clear it
+        // (ask again on the next close)
         app.close_action = if app.remember_close_choice {
             Some(app.temp_close_choice)
         } else {
@@ -348,9 +353,11 @@ fn render_close_dialog(app: &mut ChromaApp, ui: &mut egui::Ui, ctx: &egui::Conte
     }
 }
 
-/// 新版本主动弹窗（与关闭确认同款模态模式）：前往下载跳 Release 页 /
-/// 跳过此版本（持久化，同版本不再主动打扰）/ 稍后（下次启动再提）。
-/// 仅在详情页渲染：取色/隐藏态置位的弹窗延迟到回详情页才弹出
+/// Proactive new-version dialog (same modal pattern as the close confirm):
+/// Download opens the Release page / Skip this version (persisted, no more
+/// prompts for it) / Later (ask again on next launch).
+/// Rendered only on the detail page: a dialog scheduled while picking/hidden
+/// waits until the detail view is back.
 fn render_update_dialog(app: &mut ChromaApp, ui: &mut egui::Ui, ctx: &egui::Context, full_rect: Rect) {
     let t = get_text(app.lang);
     let is_dark = app.is_dark_mode();
@@ -359,7 +366,7 @@ fn render_update_dialog(app: &mut ChromaApp, ui: &mut egui::Ui, ctx: &egui::Cont
         return;
     };
 
-    // 键盘支持：ESC = 稍后
+    // Keyboard: ESC = Later
     if ctx.input(|i| i.key_pressed(Key::Escape)) {
         app.show_update_dialog = false;
         return;
@@ -369,7 +376,8 @@ fn render_update_dialog(app: &mut ChromaApp, ui: &mut egui::Ui, ctx: &egui::Cont
     let mut skip = false;
     let mut later = false;
 
-    // 全屏遮罩截断点击（同关闭确认弹窗：点击背景触发聚焦高光）
+    // Full-window backdrop intercepts clicks (same as the close dialog:
+    // backdrop clicks trigger the focus flash)
     let backdrop_color = if is_dark {
         Color32::from_black_alpha(155)
     } else {
@@ -418,7 +426,7 @@ fn render_update_dialog(app: &mut ChromaApp, ui: &mut egui::Ui, ctx: &egui::Cont
                 .inner_margin(egui::Margin::symmetric(20, 16)),
         )
         .show(ctx, |ui| {
-            // 顶栏：应用主色圆点 + 标题 + 右上角微关闭（= 稍后）
+            // Top bar: current-color dot + title + small close button (= Later)
             ui.horizontal(|ui| {
                 let (dot_rect, _) = ui.allocate_exact_size(Vec2::new(10.0, 10.0), Sense::hover());
                 ui.painter().circle_filled(dot_rect.center(), 5.0, app.current_color.to_color32());
@@ -439,7 +447,8 @@ fn render_update_dialog(app: &mut ChromaApp, ui: &mut egui::Ui, ctx: &egui::Cont
 
             ui.add_space(12.0);
 
-            // 版本对比 + 下载引导（不自动下载/替换二进制，更新动作由用户掌控）
+            // Version comparison + download guidance (no automatic download or
+            // binary replacement; updating stays under user control)
             let body = t.update_dialog_body
                 .replace("{current}", env!("CARGO_PKG_VERSION"))
                 .replace("{latest}", &info.version);
@@ -452,7 +461,7 @@ fn render_update_dialog(app: &mut ChromaApp, ui: &mut egui::Ui, ctx: &egui::Cont
 
             ui.add_space(10.0);
 
-            // 底部操作区：跳过此版本（左） 稍后 / 前往下载（右）
+            // Bottom action row: Skip (left), Later / Download (right)
             ui.horizontal(|ui| {
                 let skip_text_color = if is_dark { Color32::from_gray(160) } else { Color32::from_gray(100) };
                 if ui.add(egui::Button::new(RichText::new(t.update_skip_btn).size(12.0).color(skip_text_color)).frame(false)).clicked() {
@@ -492,7 +501,8 @@ fn render_update_dialog(app: &mut ChromaApp, ui: &mut egui::Ui, ctx: &egui::Cont
         ctx.open_url(egui::OpenUrl::new_tab(info.url));
         app.show_update_dialog = false;
     } else if skip {
-        // 持久化跳过：同版本重启后不再主动弹（设置关于区橙字提示保留）
+        // Persist the skip: no proactive dialog for this version across
+        // restarts (the About-section hint remains)
         app.skipped_version = Some(info.version);
         app.save_config();
         app.show_update_dialog = false;
@@ -612,9 +622,11 @@ fn render_toolbar(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeColors, ct
             .stroke(Stroke::new(1.0, theme.btn_border));
 
         if ui.add(pick_btn).clicked() {
-            // 普通取色入口：清除 WCAG 背景选色态（含调色板选背景中途改取色）
+            // Normal pick entry: clear the WCAG background-picking state
+            // (also covers switching to picking mid palette-background edit)
             app.wcag_bg_pick_active = false;
-            // 统一入口：Wayland 下含 Portal 截图请求与全屏视口切换
+            // Unified entry: on Wayland includes the Portal screenshot request
+            // and full-screen viewport switch
             crate::ui::events::start_picking_mode(app, ctx);
         }
 
@@ -630,7 +642,7 @@ fn render_toolbar(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeColors, ct
             .stroke(Stroke::new(1.0, theme.btn_border));
 
         if ui.add(palette_btn).clicked() {
-            // 普通调色板入口：同上，清除背景选色态
+            // Normal palette entry: also clears the background-picking state
             app.wcag_bg_pick_active = false;
             app.show_palette_window = !app.show_palette_window;
             if app.show_palette_window {
@@ -703,19 +715,21 @@ fn render_switch_actions(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeCol
 
 fn render_history_dots(app: &mut ChromaApp, ui: &mut egui::Ui) {
     let t = get_text(app.lang);
-    // 色点按实际可用宽度自适应：满 20 色 + 末尾 ⤓ 按钮单行铺开（留 ≥2px 余量防换行），
-    // 色少时封顶 24px 不无限放大；选中圈半径+1.5 仍在格子内
+    // Dots adapt to the available width: 20 colors + trailing ⤓ button fit one
+    // row (≥2px slack against wrapping); capped at 24px when few colors; the
+    // selection ring (radius +1.5) still fits the cell
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 1.5;
         ui.add_space(12.0);
         let n = app.history.len().max(1);
-        // 末尾按钮占位（文字宽 + 最小 16）与前后间距
+        // Trailing button footprint (text width, min 16) plus surrounding spacing
         let btn_w = ui
             .fonts_mut(|f| f.layout_no_wrap("⤓".to_string(), egui::FontId::proportional(12.0), Color32::WHITE))
             .size()
             .x
             .max(16.0);
-        // 尺寸量化到 2px 台阶：色数增长时行高缓变，避免频繁挤动下方布局
+        // Quantize size to 2px steps so the row height changes slowly as
+        // colors are added, avoiding constant layout shifts below
         let dot = (((ui.available_width() - btn_w - (n + 1) as f32 * 1.5 - 4.0) / n as f32)
             .clamp(12.0, 24.0)
             / 2.0)
@@ -727,7 +741,7 @@ fn render_history_dots(app: &mut ChromaApp, ui: &mut egui::Ui) {
         for hist in &app.history {
             let (rect, response) = ui.allocate_exact_size(Vec2::splat(dot), Sense::click());
             let is_current = *hist == app.current_color;
-            // hover 提示该色的格式值（跟随设置里的复制格式，默认 HEX）
+            // Hover shows the color in the configured copy format (default HEX)
             let response = response.on_hover_text(app.copy_format.format_color(hist));
 
             ui.painter().circle_filled(rect.center(), dot / 2.0 - 1.5, hist.to_color32());
@@ -752,8 +766,9 @@ fn render_history_dots(app: &mut ChromaApp, ui: &mut egui::Ui) {
             app.set_color(color);
         }
 
-        // 导出入口：历史行末尾小按钮（去按钮内边距压窄占位），弹菜单选格式
-        // （对话框在后台线程，不阻塞 UI）
+        // Export entry: small button at the end of the history row (frameless
+        // to keep it narrow); menu picks the format, dialog runs on a
+        // background thread so the UI never blocks
         let export_resp = ui
             .add(
                 egui::Button::new(RichText::new("⤓").size(12.0))
@@ -774,8 +789,9 @@ fn render_history_dots(app: &mut ChromaApp, ui: &mut egui::Ui) {
     });
 }
 
-/// 导出历史调色板：后台线程弹保存对话框并写文件（取消静默），
-/// 结果经一次性槽位回传，UI 帧轮询 poll_export_result 弹 toast
+/// Export the history palette: a background thread shows the save dialog and
+/// writes the file (cancel is silent); the result comes back through a
+/// one-shot slot polled by poll_export_result, which shows a toast
 fn export_history(app: &mut ChromaApp, gpl: bool) {
     let colors: Vec<ColorModel> = app.history.iter().copied().collect();
     let slot: Arc<Mutex<Option<(bool, usize)>>> = Arc::new(Mutex::new(None));
@@ -803,7 +819,8 @@ fn export_history(app: &mut ChromaApp, gpl: bool) {
     app.pending_export = Some(slot);
 }
 
-/// 每帧轮询导出结果（后台对话框期间 UI 照常渲染），到达后弹 toast
+/// Poll the export result each frame (UI keeps rendering while the dialog is
+/// open); show a toast on arrival
 fn poll_export_result(app: &mut ChromaApp) {
     let result = app.pending_export.as_ref().and_then(|s| s.lock().unwrap().take());
     if let Some((ok, n)) = result {
@@ -826,7 +843,8 @@ fn render_color_cards_and_strip(app: &mut ChromaApp, ui: &mut egui::Ui, theme: T
     ui.horizontal(|ui| {
         ui.add_space(12.0);
 
-        // 渐变竖条：当前色的明暗阶梯（tint 1.3 提亮 → 0.45 压暗，中间为当前色）
+        // Vertical tint strip: brightness ladder of the current color
+        // (tint 1.3 lightest → 0.45 darkest, current color in the middle)
         let bar_width = 32.0;
         let bar_height = 230.0;
         let (bar_rect, _) = ui.allocate_exact_size(Vec2::new(bar_width, bar_height), Sense::hover());
@@ -861,7 +879,8 @@ fn render_color_cards_and_strip(app: &mut ChromaApp, ui: &mut egui::Ui, theme: T
             render_card(app, ui, "HSV", theme);
             ui.add_space(4.0);
             render_card(app, ui, "CMYK", theme);
-            // WCAG 评级行：设置开关开启时才占高（面板高度随之动态扩展）
+            // WCAG rating row: only takes height when enabled in settings
+            // (the panel height grows accordingly)
             if app.show_wcag {
                 ui.add_space(2.0);
                 render_wcag_rows(app, ui, theme);
@@ -870,13 +889,15 @@ fn render_color_cards_and_strip(app: &mut ChromaApp, ui: &mut egui::Ui, theme: T
     });
 }
 
-/// WCAG 对比度单行：可点击背景色块（吸管/调色板选色，只改对比背景）
-/// + 当前色作文字的预览条 + 比值与评级徽章
+/// WCAG contrast row: clickable background chip (eyedropper/palette change
+/// only the comparison background) + preview bar with the current color as
+/// text + ratio and rating badge
 fn render_wcag_rows(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeColors) {
     let t = get_text(app.lang);
     let ctx = ui.ctx().clone();
     ui.horizontal(|ui| {
-        // 背景色块：点击弹菜单选择选色方式（hover 提亮边框作可点击暗示）
+        // Background chip: click opens a menu to choose how to pick it
+        // (hover brightens the border as a clickability hint)
         let (chip, chip_resp) = ui.allocate_exact_size(Vec2::new(14.0, 14.0), Sense::click());
         ui.painter().rect_filled(chip, CornerRadius::same(4), app.wcag_bg.to_color32());
         let chip_border = if chip_resp.hovered() { Color32::from_rgb(0, 120, 240) } else { theme.card_border };
@@ -884,7 +905,8 @@ fn render_wcag_rows(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeColors) 
         let chip_resp = chip_resp.on_hover_text(t.wcag_bg_hint);
         egui::Popup::menu(&chip_resp).show(|ui| {
             if ui.button(t.wcag_pick_bg).clicked() {
-                // 背景吸管：不经全局热键，直接进自绘取色；确认改道写 wcag_bg
+                // Background eyedropper: enters the loupe directly (no global
+                // hotkey); the confirmed pick is routed to wcag_bg
                 app.wcag_bg_pick_active = true;
                 crate::ui::events::start_picking_mode(app, &ctx);
                 ui.close();
@@ -894,7 +916,8 @@ fn render_wcag_rows(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeColors) 
                 app.show_palette_window = true;
                 app.show_settings_window = false;
                 crate::ui::settings::set_hotkey_recording(app, false);
-                // 调色板从当前背景色起编（而非当前取色）
+                // Palette editing starts from the current background color
+                // (not the current picked color)
                 app.sync_palette_caches_from(app.wcag_bg);
                 ctx.send_viewport_cmd(ViewportCommand::InnerSize(app.detail_window_size()));
                 ui.close();
@@ -902,7 +925,8 @@ fn render_wcag_rows(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeColors) 
         });
         ui.add_space(6.0);
 
-        // 预览条：背景色上居中绘制当前色文字（所见即所得的对比效果）
+        // Preview bar: current-color text centered on the background color
+        // (WYSIWYG contrast preview)
         let (bar, _) = ui.allocate_exact_size(Vec2::new(120.0, 14.0), Sense::hover());
         ui.painter().rect_filled(bar, CornerRadius::same(4), app.wcag_bg.to_color32());
         ui.painter().rect_stroke(bar, CornerRadius::same(4), Stroke::new(1.0, theme.card_border), StrokeKind::Outside);
@@ -945,8 +969,8 @@ fn render_card(app: &mut ChromaApp, ui: &mut egui::Ui, title: &str, theme: Theme
         _ => String::new(),
     };
 
-    // 卡片右缘与工具栏 English 按钮右边框对齐（工具栏右边距 14），
-    // 宽度随渐变竖条占位实算，不再硬编码
+    // Card right edge aligns with the toolbar buttons (toolbar right margin
+    // 14); width is computed from the actual space after the tint strip
     let card_w = (ui.available_width() - 14.0).max(200.0);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(card_w, 42.0), Sense::hover());
     ui.painter().rect_filled(rect, CornerRadius::same(6), theme.card_bg);
@@ -1006,7 +1030,8 @@ fn render_copy_button(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeColors
         if let Ok(mut clip) = Clipboard::new() {
             let _ = clip.set_text(text_val.to_string());
         }
-        // 自动复制开启时，手动复制的格式即为下次取色自动复制的格式（格式记忆）
+        // With auto-copy on, a manual copy also sets the format used by the
+        // next auto-copy (format memory)
         if app.auto_copy {
             let fmt = match title {
                 "HEX" => Some(CopyFormat::Hex),
@@ -1028,7 +1053,8 @@ fn render_copy_button(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeColors
     }
 }
 
-/// macOS 权限引导横幅（屏幕录制/辅助功能；其它平台编译为空）
+/// macOS permission guidance banners (Screen Recording / Accessibility;
+/// compiles to nothing on other platforms)
 fn render_permission_banner(app: &mut ChromaApp, ui: &mut egui::Ui) {
     #[cfg(target_os = "macos")]
     {
@@ -1067,7 +1093,8 @@ fn render_permission_banner(app: &mut ChromaApp, ui: &mut egui::Ui) {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(t.perm_ax_hint).size(11.0).weak());
                         if ui.small_button(t.perm_screen_btn).clicked() {
-                            // 首次触发系统引导弹窗；已拒绝过则直接打开设置面板
+                            // First call triggers the system prompt; if already
+                            // denied, open the Settings pane directly
                             if !crate::screen::accessibility_permission::request() {
                                 crate::screen::accessibility_permission::open_settings();
                             }
@@ -1083,8 +1110,9 @@ fn render_permission_banner(app: &mut ChromaApp, ui: &mut egui::Ui) {
     }
 }
 
-/// toast 浮层：绘制在色卡区底部锚点下方（不占布局高度），2 秒自动消失；
-/// WCAG 行开启时落在其与色卡的间隙带，关闭时落在面板底部留白带
+/// Toast overlay: painted below the color-card anchor (no layout height),
+/// auto-dismisses after 2s; sits in the gap above the WCAG row when enabled,
+/// otherwise in the bottom margin of the panel
 fn render_toast_overlay(app: &mut ChromaApp, ui: &egui::Ui, ctx: &egui::Context, anchor: Pos2) {
     let Some((msg, time)) = app.toast_msg.as_ref() else { return };
     if time.elapsed().as_secs_f32() >= 2.0 {
@@ -1096,9 +1124,10 @@ fn render_toast_overlay(app: &mut ChromaApp, ui: &egui::Ui, ctx: &egui::Context,
     let text = format!("✓ {msg}");
     let galley = ctx.fonts_mut(|f| f.layout_no_wrap(text.clone(), font, color));
     let pos = Pos2::new(anchor.x + 14.0, anchor.y + 1.0);
-    // WCAG 行开启时间隙带仅容一行小字：胶囊底衬盖住下方行顶，避免文字交叠
+    // With the WCAG row on, the gap fits only one small line: a capsule
+    // backing covers the row top below to avoid text overlap
     if app.show_wcag {
-        // 底衬用面板背景色（与 ThemeColors.bg_color 一致），视觉上无缝
+        // Backing uses the panel background color (matches ThemeColors.bg_color)
         let bg = if app.is_dark_mode() { Color32::from_rgb(32, 34, 38) } else { Color32::from_rgb(243, 246, 251) };
         let cap = Rect::from_min_size(
             Pos2::new(pos.x - 5.0, pos.y - 1.0),
@@ -1111,6 +1140,6 @@ fn render_toast_overlay(app: &mut ChromaApp, ui: &egui::Ui, ctx: &egui::Context,
     } else {
         ui.painter().galley(pos, galley, color);
     }
-    // 到期帧主动重绘，保证准时消失
+    // Repaint at the expiry moment so the toast disappears on time
     ctx.request_repaint_after(Duration::from_secs_f32(2.0 - time.elapsed().as_secs_f32()));
 }

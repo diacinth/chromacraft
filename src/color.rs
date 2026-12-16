@@ -260,13 +260,13 @@ impl ColorModel {
         Some(Self::from_cmyk(c, m, y, k))
     }
 
-    // ================= 开发者格式（仅自动复制通道，不加详情卡） =================
-    /// Android 颜色整数：0xAARRGGBB（不透明，大写）
+    // ================= Developer formats (auto-copy channel only, no detail cards) =================
+    /// Android color integer: 0xAARRGGBB (opaque, uppercase)
     pub fn to_android_str(self) -> String {
         format!("0xFF{:02X}{:02X}{:02X}", self.r, self.g, self.b)
     }
 
-    /// SwiftUI Color 构造器：分量归一化到 0.0-1.0，保留 3 位小数
+    /// SwiftUI Color initializer: components normalized to 0.0-1.0, 3 decimals
     pub fn to_swiftui_str(self) -> String {
         format!(
             "Color(red: {:.3}, green: {:.3}, blue: {:.3})",
@@ -276,7 +276,7 @@ impl ColorModel {
         )
     }
 
-    /// Flutter Color 构造器：0xAARRGGBB（不透明，大写）
+    /// Flutter Color constructor: 0xAARRGGBB (opaque, uppercase)
     pub fn to_flutter_str(self) -> String {
         format!("Color(0xFF{:02X}{:02X}{:02X})", self.r, self.g, self.b)
     }
@@ -289,7 +289,7 @@ impl ColorModel {
     }
 
     // ================= WCAG =================
-    /// WCAG 相对亮度（sRGB 线性化后加权，0.0-1.0）
+    /// WCAG relative luminance (linearized sRGB, weighted, 0.0-1.0)
     pub fn relative_luminance(self) -> f64 {
         let lin = |c: u8| {
             let c = c as f64 / 255.0;
@@ -298,7 +298,7 @@ impl ColorModel {
         0.2126 * lin(self.r) + 0.7152 * lin(self.g) + 0.0722 * lin(self.b)
     }
 
-    /// WCAG 对比度（1.0-21.0，对称）
+    /// WCAG contrast ratio (1.0-21.0, symmetric)
     pub fn contrast_ratio(self, other: ColorModel) -> f64 {
         let a = self.relative_luminance();
         let b = other.relative_luminance();
@@ -362,7 +362,7 @@ pub const BASIC_SWATCHES_META: [SwatchMeta; 40] = [
 mod tests {
     use super::*;
 
-    // 1. 基准八原色与极值验证 (RGB, CMYK, HSL, HSV, HEX)
+    // Primary and boundary colors across all formats (RGB, CMYK, HSL, HSV, HEX)
     #[test]
     fn test_primary_and_boundary_colors() {
         let test_cases = [
@@ -389,7 +389,7 @@ mod tests {
         }
     }
 
-    // 2. HSV 空间往返无损一致性 (遍历色域采样)
+    // HSV round-trip consistency over sampled gamut
     #[test]
     fn test_hsv_roundtrip() {
         for r in (0..=255).step_by(15) {
@@ -407,7 +407,7 @@ mod tests {
         }
     }
 
-    // 3. CMYK 空间往返无损一致性
+    // CMYK round-trip consistency
     #[test]
     fn test_cmyk_roundtrip() {
         for r in (0..=255).step_by(15) {
@@ -425,52 +425,52 @@ mod tests {
         }
     }
 
-    // 4. 输入容错与边界测试（确保异常输入绝不 Panic）
+    // Parser robustness: malformed input must never panic
     #[test]
     fn test_parser_robustness() {
-        // 合法变体
+        // Valid variants
         assert_eq!(ColorModel::from_hex("ff0000"), Some(ColorModel::new(255, 0, 0)));
         assert_eq!(ColorModel::from_hex("#00ff00"), Some(ColorModel::new(0, 255, 0)));
         assert_eq!(ColorModel::from_rgb_str("rgb( 10, 20 , 30 )"), Some(ColorModel::new(10, 20, 30)));
         assert_eq!(ColorModel::from_hsl_str("hsl(120, 100%, 50%)"), Some(ColorModel::new(0, 255, 0)));
         assert_eq!(ColorModel::from_cmyk_str("cmyk(0%, 100%, 100%, 0%)"), Some(ColorModel::new(255, 0, 0)));
 
-        // 异常输入（应优雅返回 None，严禁 panic）
+        // Invalid input: return None gracefully, never panic
         assert_eq!(ColorModel::from_hex("invalid"), None);
         assert_eq!(ColorModel::from_hex("#12345"), None);
-        assert_eq!(ColorModel::from_rgb_str("rgb(300, 0, 0)"), None); // 超过 255
+        assert_eq!(ColorModel::from_rgb_str("rgb(300, 0, 0)"), None); // above 255
         assert_eq!(ColorModel::from_rgb_str("not_a_color"), None);
         assert_eq!(ColorModel::from_hsl_str("hsl(abc, def, ghi)"), None);
         assert_eq!(ColorModel::from_cmyk_str("cmyk(0, 0)"), None);
     }
 
-    // 5. WCAG 对比度：标准参照值与边界
+    // WCAG contrast: reference values and boundaries
     #[test]
     fn test_wcag_contrast() {
         let white = ColorModel::new(255, 255, 255);
         let black = ColorModel::new(0, 0, 0);
         assert!((white.contrast_ratio(black) - 21.0).abs() < 0.001);
         assert!((white.contrast_ratio(white) - 1.0).abs() < 0.001);
-        // 对称性
+        // Symmetry
         let red = ColorModel::new(255, 0, 0);
         assert!((red.contrast_ratio(white) - white.contrast_ratio(red)).abs() < 1e-9);
-        // 纯红 vs 白 = 4.0（AA 不达），vs 黑 = 5.25（AA）
+        // Pure red vs white = 4.0 (fails AA), vs black = 5.25 (passes AA)
         assert!((red.contrast_ratio(white) - 4.0).abs() < 0.01);
         assert!((red.contrast_ratio(black) - 5.25).abs() < 0.01);
-        // #767676 是 vs 白的 AA 临界色（≈4.54）
+        // #767676 is the AA threshold gray against white (~4.54)
         let gray = ColorModel::new(118, 118, 118);
         let ratio = gray.contrast_ratio(white);
         assert!((4.54..4.55).contains(&ratio), "ratio = {ratio}");
     }
 
-    // 6. 开发者格式：Android / SwiftUI / Flutter
+    // Developer formats: Android / SwiftUI / Flutter
     #[test]
     fn test_developer_formats() {
         let c = ColorModel::new(1, 86, 176);
         assert_eq!(c.to_android_str(), "0xFF0156B0");
         assert_eq!(c.to_swiftui_str(), "Color(red: 0.004, green: 0.337, blue: 0.690)");
         assert_eq!(c.to_flutter_str(), "Color(0xFF0156B0)");
-        // 极值：纯黑/纯白归一化边界
+        // Extremes: pure black / pure white normalization boundaries
         assert_eq!(ColorModel::new(0, 0, 0).to_android_str(), "0xFF000000");
         assert_eq!(ColorModel::new(255, 255, 255).to_flutter_str(), "Color(0xFFFFFFFF)");
         assert_eq!(ColorModel::new(0, 0, 0).to_swiftui_str(), "Color(red: 0.000, green: 0.000, blue: 0.000)");

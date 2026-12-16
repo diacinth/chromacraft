@@ -1,5 +1,7 @@
-//! 轻量更新检查：启动后后台查一次 GitHub Releases，发现更高版本经槽位回传，
-//! 设置关于区被动提示 + 跳转下载。不自动下载/替换二进制；无更新/失败静默。
+//! Lightweight update check: queries GitHub Releases once in the background
+//! after startup; a newer version is delivered via a slot and shown in the
+//! settings About section with a link to the release page. Never downloads or
+//! replaces the binary; stays silent when up to date or on failure.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -20,16 +22,19 @@ fn result_slot() -> &'static Mutex<Option<UpdateInfo>> {
     RESULT.get_or_init(|| Mutex::new(None))
 }
 
-/// main 启动后调用一次（AtomicBool 防重入）：后台线程 GET latest release，超时 8s
+/// Called once after startup (AtomicBool guards re-entry): spawns a background
+/// thread that GETs the latest release with an 8s timeout
 pub fn spawn_check() {
     if CHECKED.swap(true, Ordering::SeqCst) {
         return;
     }
     std::thread::spawn(|| {
-        // rustls-no-provider 模式必须显式指定 ring 后端（否则 ureq 运行时 panic）；
-        // 已有默认 provider 时忽略失败（幂等）。default_provider 自 0.23.48 标记废弃
-        // 仅因 ring 不支持后量子算法：GitHub API 的 TLS 场景无影响，继续用 ring
-        // 保持全平台纯 check 可行（aws-lc 需 C 交叉工具链）
+        // rustls-no-provider requires installing the ring backend explicitly
+        // (otherwise ureq panics at runtime); ignore failure if a provider is
+        // already installed (idempotent). default_provider is deprecated since
+        // 0.23.48 only because ring lacks post-quantum algorithms, which does
+        // not affect TLS to the GitHub API. Sticking with ring keeps pure-Rust
+        // cross-platform builds working (aws-lc needs a C cross toolchain).
         #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
         let agent = ureq::Agent::config_builder()
@@ -56,12 +61,13 @@ pub fn spawn_check() {
     });
 }
 
-/// UI 低频取结果（设置面板渲染时调用；取走即清空，提示存 app.update_info）
+/// Takes the check result, clearing the slot (None until a newer version is found)
 pub fn take_result() -> Option<UpdateInfo> {
     result_slot().lock().unwrap().take()
 }
 
-/// 版本号按 `.` 分段数值比较（缺段补 0）；仅 remote 严格更高才算有更新
+/// Compares versions numerically segment by segment on `.` (missing segments
+/// count as 0); an update exists only if remote is strictly higher
 fn is_newer(remote: &str, current: &str) -> bool {
     let parse = |s: &str| -> Vec<u64> {
         s.trim()
@@ -93,7 +99,7 @@ mod tests {
         assert!(is_newer("0.9.1", "0.9.0"));
         assert!(is_newer("v0.9.1", "0.9.0"));
         assert!(is_newer("0.10", "0.9.0"));
-        // 相等/更低/缺段补 0：均不算有更新
+        // Equal / lower / zero-padded missing segments: not an update
         assert!(!is_newer("0.9.0", "0.9.0"));
         assert!(!is_newer("0.9", "0.9.0"));
         assert!(!is_newer("0.8.9", "0.9.0"));

@@ -19,16 +19,16 @@ pub struct Strings {
     pub copied: &'static str,
     pub lang_btn: &'static str,
 
-    // 主题
+    // Theme
     pub theme_light: &'static str,
     pub theme_dark: &'static str,
 
-    // 托盘与热键
+    // Tray and hotkey
     pub tray_show: &'static str,
     pub tray_pick: &'static str,
     pub tray_quit: &'static str,
 
-    // 设置面板
+    // Settings panel
     pub settings_btn: &'static str,
     pub settings_title: &'static str,
     pub settings_hotkey_section: &'static str,
@@ -64,21 +64,21 @@ pub struct Strings {
     pub settings_about_author: &'static str,
     pub settings_about_license: &'static str,
     pub update_available: &'static str,
-    // 新版本主动弹窗
+    // Proactive new-version dialog
     pub update_dialog_title: &'static str,
     pub update_dialog_body: &'static str,
     pub update_download_btn: &'static str,
     pub update_skip_btn: &'static str,
     pub update_later_btn: &'static str,
 
-    // WCAG 对比度评级（详情页色卡下方单行）
+    // WCAG contrast rating (single row below the detail-page color cards)
     pub wcag_bg_hint: &'static str,
     pub wcag_pick_bg: &'static str,
     pub wcag_palette_bg: &'static str,
     pub wcag_aa_large: &'static str,
     pub wcag_fail: &'static str,
 
-    // 关闭确认弹窗
+    // Close-confirmation dialog
     pub close_dialog_title: &'static str,
     pub close_option_tray: &'static str,
     pub close_option_quit: &'static str,
@@ -101,16 +101,16 @@ pub struct Strings {
     pub yellow: &'static str,
     pub black: &'static str,
 
-    // macOS 屏幕录制权限
+    // macOS Screen Recording permission
     pub perm_screen_title: &'static str,
     pub perm_screen_hint: &'static str,
     pub perm_screen_btn: &'static str,
-    // macOS 辅助功能权限（取色点击拦截需要）
+    // macOS Accessibility permission (required for pick-click interception)
     pub perm_ax_title: &'static str,
     pub perm_ax_hint: &'static str,
     pub capture_failed: &'static str,
 
-    // Linux Wayland 会话（系统原生 PickColor 取色）
+    // Linux Wayland session (system-native PickColor picking)
     pub portal_failed: &'static str,
 }
 

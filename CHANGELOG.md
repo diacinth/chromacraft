@@ -1,22 +1,44 @@
 # Changelog
 
+All notable changes to this project are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versioning follows [Semantic Versioning](https://semver.org/).
+
 本项目的所有显著变更记录于此文件，格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
 ## [Unreleased]
 
 ### Added
+- History palette expanded from 7 to 20 colors (smaller swatches fit on one row; the oldest is evicted when full) plus export: the ⤓ button on the history row exports .gpl (GIMP/Krita palette) or a HEX list .txt via a non-blocking background file dialog with success/failure toasts (Linux uses xdg-portal, no GTK dependency)
+- Developer formats for auto-copy: Android (0xFFRRGGBB) / SwiftUI (Color(red:green:blue:)) / Flutter (Color(0xFFRRGGBB)); copy-channel only, no detail cards; old configs stay compatible
+- Start-at-login toggle (Settings → General): Windows registry Run / macOS LaunchAgent / Linux XDG autostart, with state read live from the system; every entry carries --tray so login starts silently in the tray
+- Lightweight update check: queries GitHub Releases once in the background at startup (8s timeout); a newer version pops a dialog — Download opens the release page, Skip this version is persisted (no more nagging for that version), or Later; Settings → About shows the same hint in orange; no dialog while picking (deferred until back on the detail page); silent when up to date or on failure; never auto-updates
+- Linux X11: without /dev/input read permission the picking section in Settings shows a warning suggesting joining the input group (sudo usermod -aG input $USER) and re-login, so short ESC presses are not missed
+
+### Changed
+- The loupe sends viewport commands only when position/size actually changes (prevents window jitter on X11; smoother cursor tracking)
+- History swatches size themselves to the available width (few colors = larger dots; a full 20 stays on one row without wrapping); hovering shows the color value (follows the copy-format setting); format cards align with the toolbar's right edge; the light/dark gradient strip is wider
+- Settings panel widened with a right margin so long English labels are no longer clipped; combo boxes / checkboxes are right-aligned to the panel edge, with widths measured from all options in the current language (no width jumps when switching options)
+
+### Fixed
+- Hotkeys, tray menu and second-instance wake-up all stopped working after hiding/minimizing (always on macOS): eframe 0.38 runs only the logic hook while the window is invisible, so the event pump now runs from both entry points and background wake-up is reliable again
+- No UI rendering while minimized (only the hotkey/tray heartbeat keeps running): avoids crashes from render-layer buffer allocation failures after minimize/system sleep on faulty GPU state; the window repaints automatically on restore
+- Linux X11 input-group hint now probes keyboard device readability live: the hint disappears on relaunch after joining the input group (no system reboot needed) and no longer false-alarms outside picking mode
+- Wayland: the first-frame size request under --tray is retried when ignored by the compositor, so the window reliably shrinks to invisible instead of leaving the main panel on screen; transient input no longer flashes the main window back after minimize/hide (only the first mouse press after a 1s grace period wakes it); hotkey/tray wake-up is unaffected
+- macOS: the menu-bar tray item shows only the icon, without the app name text
+- macOS: pick clicks/wheel no longer pass through to windows underneath (CGEventTap interception, requires Accessibility permission); without the grant the detail page shows an orange one-click link to System Settings, and granting takes effect immediately without a restart (interception is retried automatically)
+
+### 新增
 - 历史色板扩容 7→20 色（色点缩小单行容纳，满后淘汰最旧）+ 导出：历史行 ⤓ 按钮可导出 .gpl（GIMP/Krita 调色板）或 HEX 列表 .txt，后台文件对话框不阻塞界面，完成/失败 toast 提示（Linux 走 xdg-portal，不引入 GTK 依赖）
 - 自动复制新增开发者格式：Android（0xFFRRGGBB）/ SwiftUI（Color(red:green:blue:)）/ Flutter（Color(0xFFRRGGBB)），仅复制通道不加详情卡，旧配置兼容
 - 开机自启开关（设置常规区）：Windows 注册表 Run / macOS LaunchAgent / Linux XDG autostart，状态以系统为准；自启项统一携带 --tray 参数，登录时静默进托盘不弹窗
 - 轻量更新检查：启动后台查一次 GitHub Releases（超时 8 秒），发现更高版本主动弹窗提示：前往下载一键跳 Release 页 / 跳过此版本（持久化，同版本不再打扰）/ 稍后；设置关于区同步橙字提示；取色态不弹窗（回详情页再提），无更新/失败静默不打扰，不自动更新
-- Linux X11：无 /dev/input 读权限时设置取色区显示警示，提示加入 input 组（sudo usermod -aG input $USER）后重启，避免 ESC 短按漏检
+- Linux X11：无 /dev/input 读权限时设置取色区显示警示，提示加入 input 组（sudo usermod -aG input $USER）后重新登录，避免 ESC 短按漏检
 
-### Changed
+### 变更
 - 取色放大镜 viewport 命令改为仅位置/尺寸变化时下发（X11 防窗口抖动，跟手更稳）
 - 历史色点按可用宽度自适应大小（色少大点、满 20 色单行铺开不换行），hover 显示颜色值（跟随复制格式设置）；格式卡右缘与工具栏对齐，明暗渐变竖条加宽
 - 设置面板加宽并留右边距：英文长文案不再被窗口右缘裁切；下拉框/勾选框统一右对齐贴面板右缘，宽度按当前语言全部选项实测自适应（切换选项不跳宽）
 
-### Fixed
+### 修复
 - 隐藏/最小化后热键、托盘菜单、第二实例唤醒全部失效（macOS 必现）：eframe 0.38 窗口不可见时只跑 logic 钩子不跑 ui，事件泵已移入双入口，后台唤醒恢复可靠
 - 最小化期间不再绘制界面（仅保留热键/托盘心跳）：避免最小化/系统睡眠后 GPU 异常时渲染层分配缓冲失败导致进程崩溃，恢复窗口时自动重绘
 - Linux X11 input 组提示改为实时探测键盘设备可读性：加入 input 组后重开软件提示即消失（无需重启系统），未进取色态时不再误报
@@ -98,6 +120,8 @@
 - Linux `ESC` 硬件事件监听需 `/dev/input` 读权限，无权限时自动回退轮询
 - macOS 产物未做 Apple 公证，首次打开需右键 → 打开绕过 Gatekeeper
 
-[Unreleased]: https://github.com/diacinth/chromacraft/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/diacinth/chromacraft/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/diacinth/chromacraft/compare/v0.8.0...v0.9.0
+[0.8.0]: https://github.com/diacinth/chromacraft/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/diacinth/chromacraft/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/diacinth/chromacraft/releases/tag/v0.6.0

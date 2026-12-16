@@ -14,28 +14,31 @@ pub mod mouse_hook {
         WM_LBUTTONUP, WM_MOUSEWHEEL, WM_QUIT,
     };
 
-    // 钩子句柄（钩子线程写入，主线程卸载时读取）
+    // Hook handle (written by the hook thread, read by the main thread on stop)
     static HOOK_HANDLE: AtomicIsize = AtomicIsize::new(0);
     static HOOK_THREAD_ID: AtomicI32 = AtomicI32::new(0);
-    // 启动中标记：防止重复 spawn 钩子线程
+    // Guards against spawning the hook thread twice
     static STARTING: AtomicBool = AtomicBool::new(false);
-    // 点击事件通道：钩子线程 -> UI 线程
+    // Click events: hook thread -> UI thread
     static CLICK_TX: OnceLock<Sender<(i32, i32)>> = OnceLock::new();
     static CLICK_RX: OnceLock<Mutex<Receiver<(i32, i32)>>> = OnceLock::new();
-    // 左键是否已被钩子吞掉（用于配对吞掉对应的抬起事件）
+    // Whether a left-button-down was swallowed (to swallow the matching up event)
     static SWALLOWED_DOWN: AtomicBool = AtomicBool::new(false);
-    // 滚轮档位增量累积（上滚 +1 / 下滚 -1）：穿透态窗口收不到 egui 滚轮，经钩子回传
+    // Accumulated wheel notches (up +1 / down -1): the click-through loupe window
+    // never receives egui scroll events, so the hook reports them instead
     static SCROLL: AtomicI32 = AtomicI32::new(0);
 
-    /// 取色开始时调用：启动专用线程安装 WH_MOUSE_LL 低级鼠标钩子。
-    /// 取色期间左键按下/抬起被拦截（不再穿透到下层窗口），点击坐标经通道回传。
-    /// 幂等：可在取色态每帧调用，已安装/启动中则直接返回。
+    /// Call when picking starts: spawns a dedicated thread installing a
+    /// WH_MOUSE_LL low-level mouse hook. While picking, left-button down/up
+    /// are intercepted (no click-through to windows below) and click
+    /// coordinates are reported through a channel.
+    /// Idempotent: safe to call every frame while picking.
     pub fn start() {
         if HOOK_THREAD_ID.load(Ordering::SeqCst) != 0 {
-            return; // 已在运行
+            return; // already running
         }
         if STARTING.swap(true, Ordering::SeqCst) {
-            return; // 线程启动中，避免重复 spawn
+            return; // thread is starting; do not spawn again
         }
         if CLICK_TX.get().is_none() {
             let (tx, rx) = mpsc::channel();
@@ -56,7 +59,7 @@ pub mod mouse_hook {
             }
             HOOK_HANDLE.store(hook as isize, Ordering::SeqCst);
 
-            // 低级钩子依赖本线程的消息循环派发回调
+            // A low-level hook requires a message loop on this thread to dispatch callbacks
             let mut msg: MSG = std::mem::zeroed();
             while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
                 TranslateMessage(&msg);
@@ -69,15 +72,18 @@ pub mod mouse_hook {
         });
     }
 
-    /// 钩子是否已安装就绪（未就绪时取色应回退到轮询判定，避免无法取色）
+    /// Whether the hook is installed and ready; when not, picking must fall
+    /// back to polling so it still works
     pub fn is_active() -> bool {
         HOOK_HANDLE.load(Ordering::SeqCst) != 0
     }
 
-    /// 取色结束（确认/ESC 取消）时调用：通知钩子线程退出消息循环并卸载钩子。
+    /// Call when picking ends (confirm / ESC cancel): tells the hook thread
+    /// to leave its message loop and unhooks.
     pub fn stop() {
         SWALLOWED_DOWN.store(false, Ordering::SeqCst);
-        // 先清句柄再通知退出：即使线程尚在启动中，也能让 is_active 立即变为 false
+        // Clear the handle before signalling exit so is_active turns false
+        // immediately even if the thread is still starting
         HOOK_HANDLE.store(0, Ordering::SeqCst);
         let tid = HOOK_THREAD_ID.swap(0, Ordering::SeqCst);
         if tid != 0 {
@@ -85,12 +91,12 @@ pub mod mouse_hook {
                 PostThreadMessageW(tid as u32, WM_QUIT, 0, 0);
             }
         }
-        // 排空残留点击与滚轮，避免下次取色误触发
+        // Drain leftover clicks and wheel notches so the next pick is not mis-triggered
         while try_recv_click().is_ok() {}
         SCROLL.store(0, Ordering::SeqCst);
     }
 
-    /// UI 线程非阻塞取回被拦截的左键点击坐标
+    /// Non-blocking take of an intercepted left-click position (UI thread)
     pub fn try_recv_click() -> Result<(i32, i32), ()> {
         CLICK_RX
             .get()
@@ -101,7 +107,7 @@ pub mod mouse_hook {
             .map_err(|_| ())
     }
 
-    /// UI 线程取回滚轮档位增量（消费式；上滚为正）
+    /// Take accumulated wheel notches (consuming; up is positive)
     pub fn take_scroll() -> i32 {
         SCROLL.swap(0, Ordering::SeqCst)
     }
@@ -115,16 +121,17 @@ pub mod mouse_hook {
                     if let Some(tx) = CLICK_TX.get() {
                         let _ = tx.send((info.pt.x, info.pt.y));
                     }
-                    return 1; // 吞掉按下：下层窗口不会收到点击
+                    return 1; // swallow the down event: windows below never see the click
                 }
                 WM_LBUTTONUP
                     if SWALLOWED_DOWN.swap(false, Ordering::SeqCst) => {
-                        return 1; // 吞掉配对的抬起
+                        return 1; // swallow the matching up event
                     }
                 WM_MOUSEWHEEL => {
-                    // mouseData 高 16 位为带符号滚动量（WHEEL_DELTA=120 的倍数）；
-                    // 记档位后吞掉：取色期间滚轮专用于调档，不再穿透滚动下层窗口
-                    // （与左键拦截语义一致；高精度滚轮不足一格的余量忽略）
+                    // High 16 bits of mouseData are the signed wheel delta
+                    // (multiples of WHEEL_DELTA=120). Count notches and swallow:
+                    // while picking, the wheel adjusts zoom only and must not
+                    // scroll windows below (sub-notch deltas are ignored)
                     let delta = ((info.mouseData >> 16) & 0xFFFF) as u16 as i16 as i32;
                     let steps = delta / 120;
                     if steps != 0 {
@@ -139,12 +146,13 @@ pub mod mouse_hook {
     }
 }
 
-// Connection trait 由 x11_conn 模块内部引入；这里只需 xproto 扩展
+// The Connection trait is imported inside x11_conn; only xproto extensions are needed here
 #[cfg(target_os = "linux")]
 use x11rb::protocol::xproto::{ConnectionExt, ImageFormat};
 
-/// 进程级复用 X11 连接：避免取色态每帧新建连接（握手开销 + fd 消耗）；
-/// 连接失败/断开时重置，下次调用自动重连（如 XWayland 重启）
+/// Process-wide reusable X11 connection: avoids per-frame connection setup
+/// (handshake cost + fd usage). Reset on failure/disconnect so the next call
+/// reconnects automatically (e.g. after an XWayland restart).
 #[cfg(target_os = "linux")]
 pub(crate) mod x11_conn {
     use std::sync::{Mutex, OnceLock};
@@ -158,8 +166,9 @@ pub(crate) mod x11_conn {
         CONN.get_or_init(|| Mutex::new(None))
     }
 
-    /// 在复用连接上执行查询；查询失败时丢弃连接以便下次重连
-    /// （抓图失败不触发重连：坐标有效但截屏被拒属权限问题，重连无益）
+    /// Run a query on the shared connection; drop it on query failure so the
+    /// next call reconnects. (Image-capture failures do not trigger reconnect:
+    /// a denied screenshot with valid coordinates is a permission issue.)
     pub fn with_conn<T>(f: impl FnOnce(&RustConnection, &Screen) -> Option<T>) -> Option<T> {
         let mut guard = state().lock().ok()?;
         if guard.is_none() {
@@ -170,7 +179,7 @@ pub(crate) mod x11_conn {
         f(conn, screen)
     }
 
-    /// 丢弃当前连接（仅错误路径使用）
+    /// Drop the current connection (error paths only)
     pub fn reset() {
         if let Ok(mut guard) = state().lock() {
             *guard = None;
@@ -178,9 +187,10 @@ pub(crate) mod x11_conn {
     }
 }
 
-/// X11 取色点击拦截：取色期间主动抓取指针（grab_pointer），左键按下/抬起被独占消费，
-/// 不再穿透到下层窗口；点击坐标经事件回传（与 Windows 低级鼠标钩子方案对齐）。
-/// 仅 X11 生效；Wayland 无全局抓取能力，回退到轮询判定。
+/// X11 click interception for picking: actively grabs the pointer so left
+/// clicks are consumed exclusively (no click-through) and reported via events,
+/// mirroring the Windows low-level hook approach.
+/// X11 only; Wayland has no global grab, so picking falls back to polling.
 #[cfg(target_os = "linux")]
 pub mod mouse_grab {
     use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
@@ -192,12 +202,12 @@ pub mod mouse_grab {
     static GRABBED: AtomicBool = AtomicBool::new(false);
     static CLICK: OnceLock<Mutex<Option<(i32, i32)>>> = OnceLock::new();
     static ESC: AtomicBool = AtomicBool::new(false);
-    // ESC 硬件监听是否已成功启动（设置页据“未启动”提示加 input 组）
+    // Whether the ESC hardware listener started (settings shows an input-group hint if not)
     static ESC_LISTENER: AtomicBool = AtomicBool::new(false);
-    // 滚轮档位增量累积（X11 滚轮即 ButtonPress 4/5，已被 grab 独占）
+    // Accumulated wheel notches (X11 wheel = ButtonPress 4/5, already grabbed exclusively)
     static SCROLL: AtomicI32 = AtomicI32::new(0);
 
-    // evdev 标准键码（与 X11 keycode 无关，不受键位映射影响）
+    // evdev standard key codes (independent of X11 keycodes / keymap layout)
     const KEY_ESC: u16 = 1;
     const EV_KEY: u16 = 1;
 
@@ -205,8 +215,10 @@ pub mod mouse_grab {
         CLICK.get_or_init(|| Mutex::new(None))
     }
 
-    /// ESC 硬件事件监听：直接读 /dev/input 键盘设备（需输入设备读权限，如 root/input 组）。
-    /// X11 keymap 轮询会漏掉两次采样间的短按，硬件事件不丢；无权限时静默降级回轮询
+    /// ESC hardware event listener: reads /dev/input keyboard devices directly
+    /// (requires input device read permission, e.g. root or the input group).
+    /// X11 keymap polling can miss short presses between samples; hardware
+    /// events never do. Falls back to polling silently without permission.
     fn spawn_esc_listener() {
         use std::io::Read;
         use std::os::unix::io::AsRawFd;
@@ -217,8 +229,9 @@ pub mod mouse_grab {
         let Ok(entries) = std::fs::read_dir("/dev/input") else {
             return;
         };
-        // evdev ioctl：EVIOCGBIT(0, len) 取事件类型能力位，EVIOCGBIT(EV_KEY, len) 取键能力位
-        // 编号随 sizeof(long) 变化：64 位 len 字段 8B，32 位 4B
+        // evdev ioctls: EVIOCGBIT(0, len) for event-type bits, EVIOCGBIT(EV_KEY, len)
+        // for key bits. The number varies with sizeof(long): the len field is
+        // 8 bytes on 64-bit, 4 bytes on 32-bit
         let ptr_size = std::mem::size_of::<usize>();
         let eviocgbit = |ev: u32, len: usize| -> libc::c_ulong {
             (2u64 << 30) as libc::c_ulong
@@ -234,7 +247,7 @@ pub mod mouse_grab {
             let Ok(mut file) = std::fs::File::open(entry.path()) else {
                 continue;
             };
-            // 先看设备是否支持 EV_KEY，再看是否支持 ESC 键
+            // Check EV_KEY support first, then whether the device has an ESC key
             let mut ev_bits = [0u8; 8];
             let mut key_bits = [0u8; 128];
             let ok = unsafe {
@@ -247,12 +260,13 @@ pub mod mouse_grab {
             }
             ESC_LISTENER.store(true, Ordering::SeqCst);
             std::thread::spawn(move || {
-                // input_event：timeval(2*usize) + type(2B) + code(2B) + value(4B)，随平台字长自适应
+                // input_event layout: timeval(2*usize) + type(2B) + code(2B) + value(4B),
+                // adapts to the platform word size
                 let off = ptr_size * 2;
                 let mut buf = vec![0u8; off + 8];
                 loop {
                     if file.read_exact(&mut buf).is_err() {
-                        break; // 设备拔出/权限变更，线程退出
+                        break; // device unplugged or permission changed; exit the thread
                     }
                     let ev_type = u16::from_ne_bytes([buf[off], buf[off + 1]]);
                     let code = u16::from_ne_bytes([buf[off + 2], buf[off + 3]]);
@@ -265,15 +279,18 @@ pub mod mouse_grab {
         }
     }
 
-    /// ESC 硬件监听是否因权限不足未能启动（设置页据此显示 input 组提示）。
-    /// 直接探测键盘设备可读性而非缓存启动结果：usermod 加组后无需重启系统，
-    /// 重开软件（新登录会话）即生效；未进取色态监听未启动时也能正确判定
+    /// Whether the ESC hardware listener could not start due to missing
+    /// permission (settings shows the input-group hint accordingly).
+    /// Probes keyboard device readability live instead of caching the startup
+    /// result, so a new login session after `usermod` works without a reboot
+    /// and the check is correct even before picking has ever started.
     pub fn esc_listener_denied() -> bool {
         if ESC_LISTENER.load(Ordering::SeqCst) {
             return false;
         }
-        // /dev/input/by-path 软链指向真实 event 节点：*-kbd 即键盘，
-        // 避免把鼠标/电源键等其它 EV_ESC 设备可读误判为有权限
+        // /dev/input/by-path symlinks point at real event nodes: *-kbd is a
+        // keyboard; avoids misjudging permission from other readable devices
+        // (mice, power buttons) that also expose ESC
         let Ok(links) = std::fs::read_dir("/dev/input/by-path") else {
             return true;
         };
@@ -286,17 +303,20 @@ pub mod mouse_grab {
         true
     }
 
-    /// 取回并清除 ESC 按下标记（硬件事件通道）
+    /// Take and clear the ESC-pressed flag (hardware event channel)
     pub fn take_esc() -> bool {
         ESC.swap(false, Ordering::SeqCst)
     }
 
-    /// 取色开始/取色态每帧调用（幂等）：未抓取则尝试抓取指针与键盘
-    /// 键盘一并抓取：ESC 经全局 keymap 轮询仍可检测，但不会泄漏给下层应用
+    /// Call when picking starts / every frame while picking (idempotent):
+    /// grabs pointer and keyboard if not yet grabbed. The keyboard is grabbed
+    /// too so ESC is still detectable via keymap polling but never leaks to
+    /// applications below.
     pub fn start() {
-        // Wayland 会话下 X 根窗口是空壳（真实桌面/输入在 compositor 手里），
-        // 抓取可能“成功”但截获不到任何事件，导致确认/ESC 永久失效卡死取色态；
-        // 直接跳过，走轮询回退（点击/ESC 经 XWayland 指针与 keymap 查询仍可判定）
+        // On Wayland the X root window is an empty shell (the real desktop and
+        // input live in the compositor): a grab may "succeed" yet capture no
+        // events, leaving picking stuck. Skip it and use the polling fallback
+        // (click/ESC still detectable via XWayland pointer/keymap queries).
         if super::wayland_session::is_wayland() {
             return;
         }
@@ -315,13 +335,14 @@ pub mod mouse_grab {
             if !pointer_ok {
                 return Some(false);
             }
-            // 键盘抓取失败不影响指针拦截，仅 ESC 会照常下发
+            // Keyboard grab failure is non-fatal: pointer interception still
+            // works, ESC just gets delivered to applications as usual
             let _ = conn.grab_keyboard(false, screen.root, x11rb::CURRENT_TIME, GrabMode::ASYNC, GrabMode::ASYNC);
             Some(true)
         })
         .unwrap_or(false);
         if ok {
-            // 清掉上一轮残留点击，避免本次取色误触发
+            // Discard clicks left over from the previous pick session
             if let Ok(mut slot) = click_slot().lock() {
                 *slot = None;
             }
@@ -330,12 +351,12 @@ pub mod mouse_grab {
         }
     }
 
-    /// 抓取是否生效（未生效时 UI 回退到轮询判定，保证能取色）
+    /// Whether the grab is in effect (UI falls back to polling otherwise)
     pub fn is_active() -> bool {
         GRABBED.load(Ordering::SeqCst)
     }
 
-    /// 取色结束（确认/ESC 取消）时调用：释放抓取并丢弃残留点击
+    /// Call when picking ends (confirm / ESC cancel): ungrabs and drops leftover clicks
     pub fn stop() {
         ESC.store(false, Ordering::SeqCst);
         if GRABBED.swap(false, Ordering::SeqCst) {
@@ -352,7 +373,8 @@ pub mod mouse_grab {
         SCROLL.store(0, Ordering::SeqCst);
     }
 
-    /// 非阻塞取回被拦截的左键点击坐标（顺带消费全部积压事件）
+    /// Non-blocking take of the intercepted left-click position (also drains
+    /// all queued events)
     pub fn try_recv_click() -> Option<(i32, i32)> {
         let _ = super::x11_conn::with_conn(|conn, _screen| {
             while let Ok(Some(event)) = conn.poll_for_event() {
@@ -363,7 +385,8 @@ pub mod mouse_grab {
                                 *slot = Some((press.root_x as i32, press.root_y as i32));
                             }
                         }
-                        // 滚轮：4=上滚 5=下滚；grab 已独占，消费后不再泄漏给下层
+                        // Wheel: 4 = up, 5 = down; grab is exclusive so they
+                        // never leak to applications below
                         4 => { SCROLL.fetch_add(1, Ordering::SeqCst); }
                         5 => { SCROLL.fetch_add(-1, Ordering::SeqCst); }
                         _ => {}
@@ -375,8 +398,8 @@ pub mod mouse_grab {
         click_slot().lock().ok()?.take()
     }
 
-    /// UI 线程取回滚轮档位增量（消费式；上滚为正）。
-    /// 滚轮事件经 try_recv_click 的事件泵入槽，这里只取结果
+    /// Take accumulated wheel notches (consuming; up is positive).
+    /// Wheel events are pumped into the accumulator by try_recv_click.
     pub fn take_scroll() -> i32 {
         SCROLL.swap(0, Ordering::SeqCst)
     }
@@ -393,35 +416,40 @@ unsafe extern "C" {
         state_id: core_graphics::event_source::CGEventSourceStateID,
         key: core_graphics::event::CGKeyCode,
     ) -> bool;
-    // 屏幕录制权限（macOS 10.15+）：未授权时 CGDisplay::screenshot 只能截到壁纸
+    // Screen Recording permission (macOS 10.15+): without it,
+    // CGDisplay::screenshot only captures the wallpaper
     fn CGPreflightScreenCaptureAccess() -> bool;
     fn CGRequestScreenCaptureAccess() -> bool;
-    // 辅助功能权限（macOS 10.9+）：未授权时 CGEventTap 创建失败，取色点击会穿透
+    // Accessibility permission (macOS 10.9+): without it, CGEventTap creation
+    // fails and picking clicks pass through to windows below
     fn AXIsProcessTrustedWithOptions(options: core_foundation::dictionary::CFDictionaryRef) -> bool;
 }
 
-/// 辅助功能权限检测与引导（仅 macOS；取色拦截 CGEventTap 需要）
+/// Accessibility permission check and guidance (macOS only; required by the
+/// picking CGEventTap)
 #[cfg(target_os = "macos")]
 pub mod accessibility_permission {
-    /// 是否已授权；不缓存（系统设置里开关即时生效，无需重启应用）
+    /// Whether granted; not cached (the toggle in System Settings takes effect
+    /// immediately, no app restart needed)
     pub fn is_granted() -> bool {
         unsafe { super::AXIsProcessTrustedWithOptions(std::ptr::null()) }
     }
 
-    /// 触发系统授权引导弹窗（仅首次；已拒绝过则静默），返回当前是否已授权
+    /// Trigger the system permission prompt (first time only; silent if
+    /// previously denied); returns the current grant state
     pub fn request() -> bool {
         use core_foundation::base::TCFType;
         use core_foundation::boolean::CFBoolean;
         use core_foundation::dictionary::CFDictionary;
         use core_foundation::string::CFString;
-        // options 键名即 kAXTrustedCheckOptionPrompt 的值（ApplicationServices 常量，
-        // 避免为此引入 ApplicationServices framework 链接）
+        // Key string equals the value of kAXTrustedCheckOptionPrompt
+        // (an ApplicationServices constant; inlined to avoid linking that framework)
         let key = CFString::new("AXTrustedCheckOptionPrompt");
         let opts = CFDictionary::from_CFType_pairs(&[(key, CFBoolean::true_value().as_CFType())]);
         unsafe { super::AXIsProcessTrustedWithOptions(opts.as_concrete_TypeRef()) }
     }
 
-    /// 打开系统设置的辅助功能面板（引导用户手动勾选）
+    /// Open the Accessibility pane in System Settings for manual granting
     pub fn open_settings() {
         use core_foundation::base::TCFType;
         use core_foundation::string::CFString;
@@ -441,28 +469,33 @@ pub mod accessibility_permission {
     }
 }
 
-/// 屏幕录制权限检测与引导（仅 macOS 需要，其它平台无此概念）
+/// Screen Recording permission check and guidance (macOS only)
 #[cfg(target_os = "macos")]
 pub mod screen_capture_permission {
-    /// 是否已授权；结果缓存（授权后系统要求重启应用，运行期不会变化）
+    /// Whether granted; cached (the system requires an app restart after
+    /// granting, so it cannot change while running)
     pub fn is_granted() -> bool {
         use std::sync::OnceLock;
         static GRANTED: OnceLock<bool> = OnceLock::new();
         *GRANTED.get_or_init(|| unsafe { super::CGPreflightScreenCaptureAccess() })
     }
 
-    /// 触发系统授权弹窗并打开系统设置引导；返回当前是否已授权
+    /// Trigger the system permission prompt and open System Settings;
+    /// returns the current grant state
     pub fn request() -> bool {
         unsafe { super::CGRequestScreenCaptureAccess() }
     }
 }
 
-/// macOS 取色态输入拦截（CGEventTap，需“辅助功能”权限）：
-/// 吞掉左键与滚轮——左键经槽位回传作取色确认（不穿透激活下层窗口），
-/// 滚轮经槽位回传调采样档（不滚动下层应用）。无权限时 tap 创建失败，
-/// 静默降级回轮询+egui 原生输入（历史行为）；ESC 仍走 CGEventSourceKeyState 轮询。
-/// tap 创建后常驻：stop 仅让回调直通（CF 事件源无安全移除 API，反复装卸
-/// 有 runloop 悬垂引用风险），start/stop 只翻转 ACTIVE
+/// macOS input interception while picking (CGEventTap, requires Accessibility
+/// permission): swallows left clicks and wheel events — clicks are reported as
+/// the pick-confirm signal (no click-through), wheel events adjust zoom (no
+/// scrolling of apps below). Without permission the tap cannot be created and
+/// picking degrades to polling + native egui input; ESC always uses
+/// CGEventSourceKeyState polling.
+/// Once created, the tap stays installed for the process lifetime: CF event
+/// sources have no safe removal API, so start/stop only toggle ACTIVE and the
+/// callback passes events through when inactive.
 #[cfg(target_os = "macos")]
 pub mod macos_hook {
     use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
@@ -472,14 +505,15 @@ pub mod macos_hook {
     static ACTIVE: AtomicBool = AtomicBool::new(false);
     static SCROLL: AtomicI32 = AtomicI32::new(0);
     static CLICK: OnceLock<(SyncSender<()>, Mutex<Receiver<()>>)> = OnceLock::new();
-    // 首次安装失败标记：无权限时 CGEventTap 创建失败，需等授权后重试；
-    // 成功过的 tap 常驻不再重装
+    // Set when the first install attempt failed (no permission): retry once
+    // permission is granted. A successfully created tap is never reinstalled.
     static FAILED_ONCE: AtomicBool = AtomicBool::new(false);
-    // tap 就绪标记（tap 线程创建成功后写入）：is_active 据此判定，
-    // 创建失败/未就绪时取色回退轮询（同 Windows 钩子语义）
+    // Set by the tap thread once the tap is ready; is_active reads this.
+    // When not ready, picking falls back to polling (same as the Windows hook).
     static READY: AtomicBool = AtomicBool::new(false);
-    // tap 的 mach port 裸引用（仅 tap 线程读写）：供超时禁用回调里重新启用；
-    // tap 常驻进程生命周期，不存在悬垂使用
+    // Raw mach port of the tap (only read/written by the tap thread): used to
+    // re-enable the tap from the timeout-disabled callback. The tap lives for
+    // the whole process, so the pointer never dangles.
     static TAP_PORT: std::sync::atomic::AtomicPtr<std::ffi::c_void> =
         std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
 
@@ -490,19 +524,21 @@ pub mod macos_hook {
         })
     }
 
-    // CFRunLoopTimer 的 callout 是普通 extern "C" fn（非 Option、非 unsafe）
+    // CFRunLoopTimer callout is a plain extern "C" fn (not Option, not unsafe)
     extern "C" fn noop_timer(
         _timer: core_foundation::runloop::CFRunLoopTimerRef,
         _info: *mut std::ffi::c_void,
     ) {
     }
 
-    /// 请求安装（幂等，可在取色态每帧调用）：首次调用起后台线程自建
-    /// CFRunLoop 挂 tap（触发系统辅助功能授权引导），此后只翻转 ACTIVE
+    /// Request installation (idempotent, safe every frame while picking):
+    /// the first call spawns a background thread with its own CFRunLoop
+    /// hosting the tap (which also triggers the system permission prompt);
+    /// later calls only toggle ACTIVE.
     pub fn start() {
         static SPAWNED: AtomicBool = AtomicBool::new(false);
-        // 上次创建失败（无权限）且现已授权：允许重新 spawn 重试；
-        // AXIsProcessTrustedWithOptions 每次取色仅调一次，开销可忽略
+        // Previous creation failed (no permission) but access is now granted:
+        // allow a retry spawn. The trust check runs at most once per pick.
         if FAILED_ONCE.load(Ordering::SeqCst) {
             if !super::accessibility_permission::is_granted() {
                 return;
@@ -510,7 +546,7 @@ pub mod macos_hook {
             FAILED_ONCE.store(false, Ordering::SeqCst);
             SPAWNED.store(false, Ordering::SeqCst);
         }
-        // 消费旧槽位残留，避免上次取色的迟到点击误确认
+        // Drain stale clicks so a late click from the previous pick cannot confirm this one
         while try_recv_click().is_ok() {}
         SCROLL.store(0, Ordering::SeqCst);
         ACTIVE.store(true, Ordering::SeqCst);
@@ -551,7 +587,8 @@ pub mod macos_hook {
                             }
                             CallbackResult::Drop
                         }
-                        // 系统超时/用户输入禁用 tap：立即重新启用，避免拦截静默失效
+                        // The system disables taps on timeout/user input:
+                        // re-enable immediately so interception never silently stops
                         CGEventType::TapDisabledByTimeout | CGEventType::TapDisabledByUserInput => {
                             let port = TAP_PORT.load(Ordering::SeqCst);
                             if !port.is_null() {
@@ -563,8 +600,8 @@ pub mod macos_hook {
                     }
                 },
             );
-            // 无辅助功能权限：tap 创建失败，标记待授权后重试；
-            // is_active 保持 false，降级回轮询判定
+            // No Accessibility permission: tap creation failed. Mark for retry
+            // after granting; is_active stays false and picking uses polling.
             let Ok(tap) = tap else {
                 FAILED_ONCE.store(true, Ordering::SeqCst);
                 return;
@@ -578,7 +615,8 @@ pub mod macos_hook {
             unsafe {
                 rl.add_source(&source, core_foundation::runloop::kCFRunLoopCommonModes);
             }
-            // 200ms 周期定时器作看门狗：保证 runloop 不因无事件长睡
+            // 200ms periodic timer as a watchdog: keeps the runloop from
+            // sleeping indefinitely when no events arrive
             let timer = CFRunLoopTimer::new(
                 0.0,
                 0.2,
@@ -592,8 +630,8 @@ pub mod macos_hook {
             }
             tap.enable();
             READY.store(true, Ordering::SeqCst);
-            // tap 常驻本线程 runloop 直至进程退出；stop 后回调直通（Keep），
-            // 事件原样下发，开销可忽略
+            // The tap lives on this thread's runloop until process exit;
+            // when stopped the callback passes events through unchanged
             loop {
                 let _ = CFRunLoop::run_in_mode(
                     unsafe { core_foundation::runloop::kCFRunLoopDefaultMode },
@@ -604,24 +642,25 @@ pub mod macos_hook {
         });
     }
 
-    /// 卸载拦截（幂等）：回调改直通并排空槽位，避免下次取色误触发
+    /// Disable interception (idempotent): callback passes through and slots
+    /// are drained so the next pick is not mis-triggered
     pub fn stop() {
         ACTIVE.store(false, Ordering::SeqCst);
         SCROLL.store(0, Ordering::SeqCst);
         while try_recv_click().is_ok() {}
     }
 
-    /// 拦截是否就绪（未就绪时取色应回退到轮询判定，避免无法取色）
+    /// Whether interception is ready (picking falls back to polling otherwise)
     pub fn is_active() -> bool {
         READY.load(Ordering::SeqCst)
     }
 
-    /// 取走一次被拦截的左键点击（取色确认信号）
+    /// Take one intercepted left click (the pick-confirm signal)
     pub fn try_recv_click() -> Result<(), std::sync::mpsc::TryRecvError> {
         click_channel().1.lock().unwrap().try_recv()
     }
 
-    /// 取走并清零滚轮档位增量
+    /// Take and reset accumulated wheel notches
     pub fn take_scroll() -> i32 {
         SCROLL.swap(0, Ordering::SeqCst)
     }
@@ -632,11 +671,12 @@ pub mod macos_hook {
     }
 }
 
-/// Wayland 会话检测（仅 Linux 需要）：取色/拦截走 X11 API，Wayland 下经 XWayland
-/// 只能抓取 X 应用窗口且点击拦截不可用，需在界面上明示限制（原生 Portal 支持计划中）
+/// Wayland session detection (Linux only): picking uses X11 APIs, which under
+/// Wayland only reach XWayland windows and cannot intercept input; the UI
+/// surfaces this limitation (native Portal support planned).
 #[cfg(target_os = "linux")]
 pub mod wayland_session {
-    /// 是否运行在 Wayland 会话；结果缓存（会话类型运行期不会变化）
+    /// Whether running in a Wayland session; cached (session type never changes at runtime)
     pub fn is_wayland() -> bool {
         use std::sync::OnceLock;
         static WAYLAND: OnceLock<bool> = OnceLock::new();
@@ -656,7 +696,7 @@ impl ScreenTracker {
         (x, y, matrix[0][0])
     }
 
-    /// 快速获取当前鼠标屏幕坐标（跨平台）
+    /// Fast cross-platform query of the current cursor screen position
     pub fn get_cursor_pos() -> (i32, i32) {
         #[cfg(target_os = "windows")]
         unsafe {
@@ -695,8 +735,9 @@ impl ScreenTracker {
         (0, 0)
     }
 
-    /// 光标相对移动（取色态方向键 1px 微调）：读当前坐标后绝对定位。
-    /// Wayland 下 X11 warp 只动 XWayland 内部指针，无意义，直接 no-op
+    /// Relative cursor move (1px arrow-key nudging while picking): reads the
+    /// current position then warps absolutely. No-op on Wayland, where an X11
+    /// warp only moves the internal XWayland pointer.
     pub fn warp_cursor(dx: i32, dy: i32) {
         let (x, y) = Self::get_cursor_pos();
         let (nx, ny) = (x + dx, y + dy);
@@ -715,7 +756,8 @@ impl ScreenTracker {
 
         #[cfg(target_os = "linux")]
         {
-            // warp_pointer 属 xproto::ConnectionExt（文件头已引入），flush 属 Connection trait
+            // warp_pointer comes from xproto::ConnectionExt (imported at file top);
+            // flush comes from the Connection trait
             use x11rb::connection::Connection;
             if wayland_session::is_wayland() {
                 return;
@@ -728,8 +770,9 @@ impl ScreenTracker {
         }
     }
 
-    /// 全局方向键按住检测（取色窗无焦点/穿透，egui 收不到按键）：
-    /// 返回本帧应移动的 (dx, dy)，每键 1px，反向同按抵消
+    /// Global arrow-key hold detection (the loupe window is unfocused and
+    /// click-through, so egui receives no key events): returns this frame's
+    /// (dx, dy), 1px per key, opposite keys cancel out
     pub fn arrow_key_deltas() -> (i32, i32) {
         #[cfg(target_os = "windows")]
         unsafe {
@@ -746,7 +789,7 @@ impl ScreenTracker {
         #[cfg(target_os = "macos")]
         {
             use core_graphics::event_source::CGEventSourceStateID;
-            // macOS 虚拟键码：左 123 / 右 124 / 下 125 / 上 126
+            // macOS virtual key codes: left 123 / right 124 / down 125 / up 126
             let down = |key: u16| unsafe {
                 CGEventSourceKeyState(CGEventSourceStateID::CombinedSessionState, key)
             };
@@ -758,7 +801,7 @@ impl ScreenTracker {
 
         #[cfg(target_os = "linux")]
         {
-            // evdev 键码：左 105 / 上 103 / 右 106 / 下 108；X keycode = evdev + 8
+            // evdev key codes: left 105 / up 103 / right 106 / down 108; X keycode = evdev + 8
             return x11_conn::with_conn(|conn, _screen| {
                 let reply = conn.query_keymap().ok()?.reply().ok()?;
                 let down = |evdev: usize| {
@@ -777,7 +820,9 @@ impl ScreenTracker {
         (0, 0)
     }
 
-    /// 高性能局部屏幕像素抓取；末位返回抓取是否成功（失败时矩阵为全黑占位，不可作为取色结果）
+    /// Capture a small pixel matrix around the cursor. The last return value
+    /// reports success; on failure the matrix is an all-black placeholder and
+    /// must not be used as a pick result.
     pub fn get_cursor_pixel_matrix(radius: i32) -> (i32, i32, Vec<Vec<ColorModel>>, bool) {
         let size = (radius * 2 + 1) as usize;
         let mut matrix = vec![vec![ColorModel::new(0, 0, 0); size]; size];
@@ -840,8 +885,9 @@ impl ScreenTracker {
                     };
 
                     let mut buf = vec![0u8; size * size * 4];
-                    // GetDIBits 成功时返回扫描行数；BitBlt 失败（如锁屏/安全桌面）时
-                    // 位图内容未定义，不能把垃圾数据当取色结果
+                    // GetDIBits returns the number of scan lines on success.
+                    // If BitBlt failed (e.g. lock screen / secure desktop) the
+                    // bitmap content is undefined and must not be used.
                     let lines = if blit_ok {
                         GetDIBits(
                             mem_dc,
@@ -895,8 +941,9 @@ impl ScreenTracker {
                 .unwrap_or(CGPoint::new(0.0, 0.0));
             let (cx, cy) = (loc.x as i32, loc.y as i32);
 
-            // CGEvent 坐标是全局 point；CGDisplay::screenshot 同样按 point 取矩形，
-            // 但返回的 CGImage 是物理像素（Retina 2x），需按实际图像宽度换算步长
+            // CGEvent coordinates are global points; CGDisplay::screenshot takes
+            // a rect in points too, but returns physical pixels (Retina 2x), so
+            // the stride must be derived from the actual image width
             let side = size as f64;
             let rect = CGRect::new(
                 &CGPoint::new((cx - radius) as f64, (cy - radius) as f64),
@@ -930,7 +977,7 @@ impl ScreenTracker {
                 let reply = match conn.query_pointer(screen.root).ok().and_then(|c| c.reply().ok()) {
                     Some(r) => r,
                     None => {
-                        // 指针查询失败视为连接异常，重置后下次重连
+                        // Pointer query failure means a broken connection; reset for reconnect
                         x11_conn::reset();
                         return None;
                     }
@@ -943,14 +990,14 @@ impl ScreenTracker {
                 let w = size as u16;
                 let h = size as u16;
 
-                // 从 Root Window 抓取局部像素矩形
+                // Capture a local pixel rect from the root window
                 let img_reply = conn
                     .get_image(ImageFormat::Z_PIXMAP, screen.root, capture_x, capture_y, w, h, !0)
                     .ok()?
                     .reply()
                     .ok()?;
                 let data = &img_reply.data;
-                // X11 ZPixmap 32 位通常为 BGRA / BGR0 排布
+                // X11 ZPixmap 32-bit data is typically laid out as BGRA / BGR0
                 for (row, matrix_row) in matrix.iter_mut().enumerate() {
                     for (col, cell) in matrix_row.iter_mut().enumerate() {
                         let idx = (row * size + col) * 4;
@@ -963,8 +1010,9 @@ impl ScreenTracker {
                     }
                 }
 
-                // 注意：不能在此排空事件队列！抓取到的 ButtonPress 由
-                // mouse_grab::try_recv_click 消费，提前 drain 会把点击事件清掉导致无法取色
+                // Do NOT drain the event queue here: grabbed ButtonPress events
+                // are consumed by mouse_grab::try_recv_click; draining early
+                // would discard clicks and break picking
                 Some((cx, cy, true))
             });
             let (cx, cy, ok) = captured.unwrap_or((0, 0, false));
@@ -975,7 +1023,8 @@ impl ScreenTracker {
         (0, 0, matrix, false)
     }
 
-    /// 检测鼠标左键是否处于按下状态（Windows 取色已改用低级鼠标钩子拦截，仅其他平台使用）
+    /// Whether the left mouse button is held (polling fallback; Windows and
+    /// intercepted paths use hooks/grabs instead)
     #[cfg_attr(target_os = "windows", allow(dead_code))]
     pub fn is_left_clicked() -> bool {
         #[cfg(target_os = "windows")]
@@ -1001,7 +1050,7 @@ impl ScreenTracker {
         {
             x11_conn::with_conn(|conn, screen| {
                 let reply = conn.query_pointer(screen.root).ok()?.reply().ok()?;
-                // X11 mask: Button1Mask 为 (1 << 8)，表示鼠标左键被按下
+                // X11 mask: Button1Mask is (1 << 8), i.e. left button held
                 Some((reply.mask.bits() & (1 << 8)) != 0)
             })
             .unwrap_or(false)
@@ -1011,7 +1060,7 @@ impl ScreenTracker {
         false
     }
 
-    /// 检测键盘 ESC 是否按下
+    /// Whether the ESC key is held
     pub fn is_escape_pressed() -> bool {
         #[cfg(target_os = "windows")]
         unsafe {
@@ -1030,8 +1079,7 @@ impl ScreenTracker {
         {
             x11_conn::with_conn(|conn, _screen| {
                 let reply = conn.query_keymap().ok()?.reply().ok()?;
-                // X11 标准 Escape 键对应的 KeyCode 通常是 9
-                // keymap 中第 9 位位于 keys[1] 的最低位 (9 / 8 = 1, 9 % 8 = 1)
+                // Standard X11 Escape keycode is 9: bit 1 of keys[1] (9/8=1, 9%8=1)
                 let byte_index = 9 / 8;
                 let bit_index = 9 % 8;
                 Some((reply.keys[byte_index] & (1 << bit_index)) != 0)

@@ -10,11 +10,13 @@ use eframe::egui::{
 pub fn render_loupe_view(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeColors) {
     let ctx = ui.ctx().clone();
 
-    // Wayland 会话：XWayland 抓屏全黑，改走系统原生 PickColor 取色。
-    // 必须先于窗口可见性检查：取色等待期窗口透明隐形仍需轮询结果
+    // Wayland session: XWayland capture is all-black; use the system-native
+    // PickColor instead. Must run before the visibility check: the window is
+    // transparent while waiting but results still need polling.
     #[cfg(target_os = "linux")]
     if crate::screen::wayland_session::is_wayland() {
-        // 仅在取色态启动阶段调用；等待结果期间不能重复调用（会重置启动保护期）
+        // Only call at pick startup; calling again while waiting would reset
+        // the startup grace period
         if app.pick_start_time.is_none() {
             crate::ui::events::start_picking_mode(app, &ctx);
         }
@@ -22,15 +24,17 @@ pub fn render_loupe_view(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeCol
         return;
     }
 
-    // 窗口隐藏（初始取色态按 ESC 退回托盘）时直接返回：
-    // 绝不能重装钩子/重新抓取指针，否则后台吞掉全局键鼠导致桌面假死；
-    // 也不发 request_repaint，让心跳降频在后台真正生效
+    // Window hidden (ESC from the initial pick returns to the tray): return
+    // immediately. Never reinstall hooks/grabs here — that would swallow
+    // global input in the background and freeze the desktop. Also skip
+    // request_repaint so the background heartbeat throttling takes effect.
     if !app.window_visible {
         return;
     }
 
-    // macOS 未获屏幕录制权限：截到的只是壁纸，取色必然错误。
-    // 不进入取色态（不装钩子），退回详情页展示授权引导横幅
+    // macOS without Screen Recording permission: captures only show the
+    // wallpaper, so picking would be wrong. Do not enter picking (no hooks);
+    // return to the detail page which shows the permission banner.
     #[cfg(target_os = "macos")]
     if !crate::screen::screen_capture_permission::is_granted() {
         app.mode = AppMode::Detail;
@@ -43,40 +47,45 @@ pub fn render_loupe_view(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeCol
 
     ctx.request_repaint();
 
-    // 取色态下确保钩子已安装（幂等）：覆盖首次启动、详情窗取色按钮等
-    // 不经 start_picking_mode 的进入路径；钩子就绪后才开启窗口鼠标穿透
+    // Ensure the hook is installed while picking (idempotent): covers entry
+    // paths that bypass start_picking_mode (first launch, detail-page pick
+    // button). Window click-through is enabled only once the hook is ready.
     #[cfg(target_os = "windows")]
     {
         crate::screen::mouse_hook::start();
         let hook_ready = crate::screen::mouse_hook::is_active();
         ctx.send_viewport_cmd(ViewportCommand::MousePassthrough(hook_ready));
     }
-    // 非 Windows：不启用窗口穿透（X11 穿透恢复后输入永久失效），
-    // 改用 X11 主动抓取拦截左键，点击不会下发到下层窗口（同 Windows 钩子方案）
+    // Non-Windows: no window click-through (restoring input after X11
+    // passthrough is unreliable); the X11 active grab intercepts left clicks
+    // instead, so clicks never reach windows below (same as the Windows hook)
     #[cfg(target_os = "linux")]
     crate::screen::mouse_grab::start();
-    // macOS：CGEventTap 拦截左键/滚轮（需辅助功能权限；未授权时
-    // is_active=false，回退轮询+egui 原生输入，保持历史行为）
+    // macOS: CGEventTap intercepts clicks/wheel (needs Accessibility
+    // permission; without it is_active=false and picking falls back to
+    // polling + native egui input)
     #[cfg(target_os = "macos")]
     crate::screen::macos_hook::start();
 
-    // 1. ESC 检测
+    // ESC detection
     if check_escape(app, ui, &ctx) {
         return;
     }
 
-    // 2. 滚轮调档（采样半径 1..=7，窗口尺寸固定格子变小）与方向键 1px 微调
+    // Wheel zoom (sampling radius 1..=7, fixed window with finer cells) and
+    // 1px arrow-key nudging
     handle_zoom_scroll(app, ui);
     handle_arrow_nudge(app);
 
-    // 3. 抓取屏幕像素；失败（锁屏/安全桌面/连接异常）时保留上一帧颜色，
-    // 绘制警示覆盖层并禁止确认，避免把垃圾数据当取色结果
+    // Capture screen pixels; on failure (lock screen / secure desktop /
+    // broken connection) keep the previous color, draw a warning overlay and
+    // block confirming so garbage data is never picked
     let radius = app.loupe_radius;
     let (mouse_x, mouse_y, matrix, capture_ok) = ScreenTracker::get_cursor_pixel_matrix(radius);
     let center_color = if capture_ok {
         let idx = radius as usize;
-        // 普通取色：预览色实时写 current_color（历史行为）；
-        // WCAG 背景选色态只预览不污染当前色，确认时仅写 wcag_bg
+        // Normal picking: the preview writes current_color live;
+        // WCAG background mode previews only, confirming writes wcag_bg
         if !app.wcag_bg_pick_active {
             app.current_color = matrix[idx][idx];
         }
@@ -85,7 +94,7 @@ pub fn render_loupe_view(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeCol
         app.current_color
     };
 
-    // 4. 悬浮窗位置智能同步（支持屏幕边缘翻转保护）
+    // Follow the cursor with edge-flip protection
     let screen_size = ctx.input(|i| {
         if let Some(mon_size) = i.viewport().monitor_size {
             (mon_size.x, mon_size.y)
@@ -101,11 +110,12 @@ pub fn render_loupe_view(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeCol
         (mouse_x, mouse_y),
         loupe_size,
         screen_size,
-        22.0, // 与鼠标指针的边距
+        22.0, // margin from the cursor
     );
 
-    // 仅变化时下发 viewport 命令：每帧重发同值 InnerSize/OuterPosition
-    // 在 X11 下会引发窗口抖动；进/出取色态时缓存已清空，首帧必发
+    // Send viewport commands only on change: resending identical
+    // InnerSize/OuterPosition every frame makes the window jitter on X11.
+    // The cache is cleared on pick entry/exit, so the first frame always sends.
     let rect = (safe_pos, Vec2::new(loupe_size.0, loupe_size.1));
     if app.last_loupe_rect != Some(rect) {
         app.last_loupe_rect = Some(rect);
@@ -113,7 +123,7 @@ pub fn render_loupe_view(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeCol
         ctx.send_viewport_cmd(ViewportCommand::OuterPosition(rect.0));
     }
 
-    // 5. 绘制放大镜外框与网格
+    // Draw the loupe frame and pixel grid
     draw_loupe_container(ui, theme);
     draw_pixel_grid(ui, &matrix, radius, theme);
     draw_color_footer(ui, center_color, app.is_dark_mode(), theme, radius);
@@ -122,13 +132,15 @@ pub fn render_loupe_view(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeCol
         return;
     }
 
-    // 6. 点击确认判定（附带主面板弹出防出界计算）
+    // Click-to-confirm (also computes a safe on-screen position for the detail panel)
     check_color_picked(app, ui, center_color, (mouse_x, mouse_y), screen_size, &ctx);
 }
 
-/// 滚轮调节采样半径：上滚 +1 档（采样更多像素、格子更细），下滚 -1 档。
-/// Windows 穿透/X11 grab/macOS tap 下窗口收不到 egui 滚轮，经拦截层槽位回传；
-/// 拦截未就绪时 egui 原生滚轮兜底（macOS 无辅助功能权限时的主路径）
+/// Wheel adjusts the sampling radius: up +1 (more pixels, finer cells),
+/// down -1. With Windows passthrough / X11 grab / macOS tap the window gets
+/// no egui wheel events, so notches come from the interception layer;
+/// native egui wheel is the fallback when interception is not ready
+/// (the main path on macOS without Accessibility permission).
 fn handle_zoom_scroll(app: &mut ChromaApp, ui: &egui::Ui) {
     #[allow(unused_mut)]
     let mut steps = 0i32;
@@ -144,9 +156,10 @@ fn handle_zoom_scroll(app: &mut ChromaApp, ui: &egui::Ui) {
     {
         steps += crate::screen::macos_hook::take_scroll();
     }
-    // egui 原生滚轮兜底（拦截层未就绪时窗口未穿透也可达；macOS 无辅助功能权限时的主路径）。
-    // 0.38 已无 raw_scroll_delta，改从原始 MouseWheel 事件聚合：每帧只计一档，
-    // 避免 smooth_scroll_delta 跨帧平滑导致一次滚动重复调档
+    // Native egui wheel fallback (reachable when the interception layer is
+    // not ready and the window is not click-through). Aggregate raw
+    // MouseWheel events: count one notch per frame so smoothed deltas cannot
+    // apply the same scroll multiple times across frames.
     let egui_delta: f32 = ui.input(|i| {
         i.events
             .iter()
@@ -168,8 +181,9 @@ fn handle_zoom_scroll(app: &mut ChromaApp, ui: &egui::Ui) {
     }
 }
 
-/// 方向键 1px 微调：真实 warp 光标（所见即所取）。
-/// 首按立即步进，按住 250ms 后每 50ms 连续一步（与心跳同频）
+/// Arrow keys nudge by 1px via a real cursor warp (what you see is what you
+/// pick). First press steps immediately; holding repeats every 50ms after a
+/// 250ms delay (matching the heartbeat).
 fn handle_arrow_nudge(app: &mut ChromaApp) {
     let (dx, dy) = ScreenTracker::arrow_key_deltas();
     if dx == 0 && dy == 0 {
@@ -185,7 +199,7 @@ fn handle_arrow_nudge(app: &mut ChromaApp) {
     }
 }
 
-/// 抓取失败时覆盖在放大镜上的警示条（绘制在最后，盖住网格与色值）
+/// Warning overlay on capture failure (drawn last, covering grid and value)
 fn draw_capture_warning(ui: &mut egui::Ui, app: &ChromaApp) {
     let rect = ui.max_rect();
     ui.painter()
@@ -202,7 +216,8 @@ fn draw_capture_warning(ui: &mut egui::Ui, app: &ChromaApp) {
 
 fn check_escape(app: &mut ChromaApp, ui: &mut egui::Ui, ctx: &egui::Context) -> bool {
     let egui_esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
-    // Linux：优先用 evdev 硬件事件（不丢短按），keymap 轮询仅作无权限时的回退
+    // Linux: prefer evdev hardware events (never miss short presses); keymap
+    // polling is only the fallback without permission
     #[cfg(target_os = "linux")]
     let global_esc = crate::screen::mouse_grab::take_esc() || ScreenTracker::is_escape_pressed();
     #[cfg(not(target_os = "linux"))]
@@ -217,9 +232,10 @@ fn check_escape(app: &mut ChromaApp, ui: &mut egui::Ui, ctx: &egui::Context) -> 
         crate::screen::mouse_grab::stop();
         #[cfg(target_os = "macos")]
         crate::screen::macos_hook::stop();
-        // 取消背景选色：保留原背景色不变
+        // Cancelling background picking: keep the previous background color
         app.wcag_bg_pick_active = false;
-        // 回详情窗会改尺寸位置：作废放大镜窗口缓存
+        // Returning to the detail window changes size/position: invalidate
+        // the loupe rect cache
         app.last_loupe_rect = None;
         if app.initial_launch {
             ctx.send_viewport_cmd(ViewportCommand::Visible(false));
@@ -268,7 +284,7 @@ fn draw_pixel_grid(ui: &mut egui::Ui, matrix: &[Vec<ColorModel>], radius: i32, t
             }
         }
 
-        // 中心准星高亮
+        // Center-cell crosshair highlight
         let center = radius as f32;
         let center_cell = Rect::from_min_size(
             Pos2::new(grid_rect.min.x + center * cell_w, grid_rect.min.y + center * cell_w),
@@ -302,7 +318,7 @@ fn draw_color_footer(ui: &mut egui::Ui, color: ColorModel, is_dark: bool, theme:
                 .color(theme.text_primary),
         );
 
-        // 采样范围提示（滚轮调档即时反馈；纯数字符号无需翻译）
+        // Sampling-size hint (instant wheel feedback; digits need no translation)
         ui.add_space(5.0);
         let side = radius * 2 + 1;
         ui.label(
@@ -325,17 +341,18 @@ fn check_color_picked(
         .map(|t| t.elapsed().as_millis() > 200)
         .unwrap_or(true);
 
-    // Windows：优先消费钩子拦截的左键点击（不穿透）；钩子未就绪时回退到轮询，保证能取色
+    // Windows: prefer the hook-intercepted left click (no click-through);
+    // fall back to polling while the hook is not ready so picking still works
     #[cfg(target_os = "windows")]
     let clicked = {
         let hook_click = crate::screen::mouse_hook::try_recv_click().ok();
         if !is_ready {
-            // 启动保护期内的点击直接丢弃
+            // Drop clicks during the startup grace period
             false
         } else if hook_click.is_some() {
             true
         } else if !crate::screen::mouse_hook::is_active() {
-            // 钩子安装中/失败的回退判定（此时未开穿透，行为同旧版）
+            // Fallback while the hook is installing/failed (no passthrough yet)
             ScreenTracker::is_left_clicked()
                 || ui.input(|i| i.pointer.primary_clicked() || i.pointer.any_click())
         } else {
@@ -343,15 +360,16 @@ fn check_color_picked(
         }
     };
 
-    // 其他平台：优先消费拦截层回传的左键（不穿透）；拦截未生效时回退轮询
-    // （Linux 如 Wayland；macOS 无辅助功能权限）
+    // Other platforms: prefer clicks reported by the interception layer (no
+    // click-through); fall back to polling when interception is not in effect
+    // (Linux Wayland; macOS without Accessibility permission)
     #[cfg(not(target_os = "windows"))]
     let clicked = {
         #[cfg(target_os = "linux")]
         {
             let grab_click = crate::screen::mouse_grab::try_recv_click();
             if !is_ready {
-                // 启动保护期内的点击直接丢弃
+                // Drop clicks during the startup grace period
                 false
             } else if grab_click.is_some() {
                 true
@@ -364,11 +382,12 @@ fn check_color_picked(
         }
         #[cfg(target_os = "macos")]
         {
-            // macOS：优先消费 tap 拦截的左键（不穿透）；未授权/未就绪时
-            // 回退轮询+egui 判定（历史行为，点击会穿透到下层窗口）
+            // macOS: prefer the tap-intercepted left click (no click-through);
+            // without permission/readiness fall back to polling + egui input
+            // (clicks then pass through to windows below)
             let tap_click = crate::screen::macos_hook::try_recv_click().ok();
             if !is_ready {
-                // 启动保护期内的点击直接丢弃
+                // Drop clicks during the startup grace period
                 false
             } else if tap_click.is_some() {
                 true
@@ -391,7 +410,8 @@ fn check_color_picked(
         crate::screen::mouse_grab::stop();
         #[cfg(target_os = "macos")]
         crate::screen::macos_hook::stop();
-        // WCAG 背景选色态：确认只写对比背景色，不改当前色/历史/自动复制
+        // WCAG background mode: confirming writes only the comparison
+        // background, never the current color / history / auto-copy
         if app.wcag_bg_pick_active {
             app.wcag_bg_pick_active = false;
             app.wcag_bg = center_color;

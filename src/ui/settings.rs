@@ -1,6 +1,7 @@
-//! 设置面板（详情页右侧展开区，与调色板面板互斥）：
-//! 全局热键（可录制更改）/ 取色（自动复制+格式）/ 常规（语言、主题、关闭行为）/
-//! 恢复默认 / 关于
+//! Settings panel (right expansion area of the detail page, mutually
+//! exclusive with the palette panel): global hotkey (recordable) / picking
+//! (auto-copy + format) / general (language, theme, close action, autostart)
+//! / reset to defaults / about
 
 use crate::app::{ChromaApp, CloseAction, CopyFormat, HotkeyConfig, HotkeyError, HotkeyStatus};
 use crate::i18n::{get_text, Language};
@@ -10,14 +11,17 @@ use global_hotkey::hotkey::{Code, Modifiers};
 
 pub fn render_settings_panel(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeColors) {
     let ctx = ui.ctx().clone();
-    // 更新检查结果由事件泵统一取走（app.update_info），关于区仅展示
-
-    // 右侧留 14px 边距：下拉框/长文案不贴窗口边框（英文文案更长）。
-    // 尺寸命令生效前的过渡帧里 available_width 可能仍是旧小窗宽度，
-    // 减边距后必须兜底非负（egui 对负 desired size 直接 panic）
+    // The update-check result is taken by the event pump (app.update_info);
+    // the About section only displays it
+    
+    // Keep a 14px right margin so dropdowns/long labels never touch the window
+    // edge. Before a resize command takes effect, available_width may still
+    // report the old (smaller) window width; clamp to non-negative because
+    // egui panics on a negative desired size.
     let panel_w = (ui.available_width() - 14.0).max(0.0);
     ui.allocate_ui(Vec2::new(panel_w, app.detail_panel_height()), |ui| {
-        // 标题栏（固定行高：horizontal_centered 会占满剩余高度，必须先限高）
+        // Title bar (fixed height: horizontal_centered would consume all
+        // remaining height, so cap it first)
         ui.allocate_ui(Vec2::new(ui.available_width(), 28.0), |ui| {
             ui.horizontal_centered(|ui| {
                 ui.add_space(4.0);
@@ -33,9 +37,11 @@ pub fn render_settings_panel(app: &mut ChromaApp, ui: &mut egui::Ui, theme: Them
         });
         ui.add_space(4.0);
 
-        // 横向滚动兜底：未来更长文案/更大 DPI 下内容超宽时可滚动查看，不裁切。
-        // 注意：both 滚动区内 available_width 是内容宽（可增长）非视口宽，
-        // 右对齐行必须用外层视口宽 panel_w 显式限宽，否则控件被推出右缘
+        // Horizontal scrolling as a safety net for over-wide content (longer
+        // labels / higher DPI). Note: inside ScrollArea::both, available_width
+        // is the growable content width, not the viewport width; right-aligned
+        // rows must use the outer viewport width (panel_w) explicitly or
+        // widgets get pushed past the right edge.
         egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
             render_hotkey_section(app, ui, theme, &ctx);
             ui.add_space(8.0);
@@ -60,7 +66,8 @@ fn render_hotkey_section(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeCol
         ui.label(RichText::new(get_text(app.lang).settings_hotkey_label).size(12.0).color(theme.text_primary));
         ui.add_space(6.0);
         if app.hotkey_recording {
-            // 录制态：高亮提示框，捕获下一组"修饰键+主键"
+            // Recording state: highlighted prompt box, captures the next
+            // modifier+key combo
             let resp = ui.add(
                 egui::Button::new(RichText::new(get_text(app.lang).settings_hotkey_recording).size(12.0).color(Color32::WHITE))
                     .fill(Color32::from_rgb(0, 120, 240))
@@ -85,7 +92,8 @@ fn render_hotkey_section(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeCol
         }
     });
 
-    // 状态/错误提示：录制错误优先，其次启动注册状态（文案按当前语言现取）
+    // Status/error hint: recording errors first, then registration status
+    // (texts fetched in the current language at render time)
     if let Some(err) = app.hotkey_error {
         let msg = match err {
             HotkeyError::Invalid => get_text(app.lang).settings_hotkey_invalid,
@@ -101,9 +109,11 @@ fn render_hotkey_section(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeCol
     }
 }
 
-/// 录制态开关（唯一入口）：进入时临时注销当前全局热键——
-/// 否则按下的恰是当前热键时按键被系统截走（Windows WM_HOTKEY / X11 grab），
-/// 录制永远等不到事件；退出时恢复注册。Wayland portal 绑定不受此影响（重启生效制）
+/// Single entry point for the recording toggle: entering recording
+/// temporarily unregisters the current global hotkey — otherwise pressing
+/// that very combo is swallowed by the system (Windows WM_HOTKEY / X11 grab)
+/// and recording never sees the event; leaving restores the registration.
+/// Wayland portal bindings are unaffected (they apply on restart).
 pub fn set_hotkey_recording(app: &mut ChromaApp, on: bool) {
     if app.hotkey_recording == on {
         return;
@@ -117,14 +127,16 @@ pub fn set_hotkey_recording(app: &mut ChromaApp, on: bool) {
             app.hotkey_suspended = Some(hk);
         }
     } else if let Some(hk) = app.hotkey_suspended.take() {
-        // 恢复失败不致命：app.hotkey 仍指向该键，下次改键流程会重新注册
+        // Restore failure is non-fatal: app.hotkey still points at the key
+        // and the next change flow re-registers it
         let _ = app.hotkey_manager.as_ref().map(|m| m.register(hk));
     }
 }
 
-/// 录制态键盘捕获：ESC 取消；修饰键+主键齐备才受理（裸主键会吞全局按键）
+/// Keyboard capture while recording: ESC cancels; only modifier+key combos
+/// are accepted (a bare key would swallow global input)
 fn capture_hotkey_recording(app: &mut ChromaApp, ctx: &egui::Context) {
-    // 事件流里的修饰键按下（Ctrl/Alt/Shift 本身也是主键位，不能当无效组合报错）
+    // Modifier keys arrive as key presses too; they are not invalid combos
     let is_modifier_key = |k: Key| {
         matches!(
             k,
@@ -136,8 +148,9 @@ fn capture_hotkey_recording(app: &mut ChromaApp, ctx: &egui::Context) {
         if i.key_pressed(Key::Escape) {
             return Some(None);
         }
-        // egui-winit 默认把 Ctrl+C/X/V（macOS Cmd）转成 Copy/Cut/Paste 事件并吞掉 Key 事件，
-        // 这里反向还原成组合键；Ctrl+Alt+C 等带额外修饰键的组合不受影响，走正常 Key 分支
+        // egui-winit converts Ctrl+C/X/V (Cmd on macOS) into Copy/Cut/Paste
+        // events and swallows the Key events; reconstruct the combos here.
+        // Combos with extra modifiers (e.g. Ctrl+Alt+C) arrive as normal Keys.
         let clipboard_combo = i.events.iter().find_map(|ev| match ev {
             egui::Event::Copy => Some((Modifiers::CONTROL, Code::KeyC)),
             egui::Event::Cut => Some((Modifiers::CONTROL, Code::KeyX)),
@@ -145,20 +158,22 @@ fn capture_hotkey_recording(app: &mut ChromaApp, ctx: &egui::Context) {
             _ => None,
         });
         if let Some((mods, code)) = clipboard_combo {
-            // macOS 剪贴板快捷键是 Cmd+C/X/V（其它平台 Ctrl）
+            // Clipboard shortcuts use Cmd+C/X/V on macOS, Ctrl elsewhere
             let mods = if cfg!(target_os = "macos") { Modifiers::META } else { mods };
             return Some(Some(Ok((mods, code))));
         }
-        // 遍历全部按下事件取最后一个有效结果：不能遇首个无效键就提前报错，
-        // 否则同帧后续的主键（如 X11 同帧送达的 Ctrl+C）会被误报掩盖
+        // Scan all press events and keep the last valid result: do not bail
+        // on the first invalid key, or a main key later in the same frame
+        // (e.g. Ctrl+C delivered together on X11) would be masked by an error
         let mut result = None;
         for ev in &i.events {
             if let egui::Event::Key { key, pressed: true, modifiers, physical_key, .. } = ev {
                 if matches!(key, Key::Escape) {
                     return Some(None);
                 }
-                // Super/Win/Meta：系统保留（Win+R 等由 OS 处理，RegisterHotKey 也注册不了），
-                // 不参与录制且不报错，避免用户按系统组合时误报“无效组合”
+                // Super/Win/Meta is OS-reserved (Win+R etc., not registrable
+                // via RegisterHotKey): skip silently instead of reporting an
+                // invalid combo when the user presses a system shortcut
                 if matches!(
                     key,
                     Key::SuperLeft | Key::SuperRight
@@ -186,14 +201,14 @@ fn capture_hotkey_recording(app: &mut ChromaApp, ctx: &egui::Context) {
                     mods |= Modifiers::META;
                 }
                 if mods.is_empty() {
-                    // 无修饰键：提示无效但继续录制
+                    // No modifiers: flag as invalid but keep recording
                     result = Some(Err(()));
                     continue;
                 }
                 if let Some(code) = egui_key_to_code(*key) {
                     result = Some(Ok((mods, code)));
                 } else {
-                    // 有修饰键但主键不在支持列表（如多媒体键）
+                    // Modifiers present but the main key is unsupported (e.g. media keys)
                     result = Some(Err(()));
                 }
             }
@@ -220,7 +235,8 @@ fn capture_hotkey_recording(app: &mut ChromaApp, ctx: &egui::Context) {
     }
 }
 
-/// 应用新热键：Windows/X11 即时重注册（失败回滚旧键）；Wayland 持久化下次启动生效
+/// Apply a new hotkey: Windows/X11 re-register immediately (roll back on
+/// failure); Wayland persists it for the next launch
 fn apply_hotkey_change(app: &mut ChromaApp, new_cfg: HotkeyConfig) {
     if new_cfg == app.hotkey_config {
         app.hotkey_error = None;
@@ -233,7 +249,8 @@ fn apply_hotkey_change(app: &mut ChromaApp, new_cfg: HotkeyConfig) {
             app.hotkey_error = Some(HotkeyError::Invalid);
             return;
         }
-        // portal 快捷键会话为启动时一次性绑定：持久化，重启后由新 trigger 绑定
+        // Portal shortcuts bind once at startup: persist; the new trigger
+        // binds after a restart
         app.hotkey_config = new_cfg;
         app.hotkey_error = None;
         app.save_config();
@@ -261,7 +278,7 @@ fn apply_hotkey_change(app: &mut ChromaApp, new_cfg: HotkeyConfig) {
             }
             Err(err) => {
                 eprintln!("Hotkey re-register failed: {err:?}");
-                // 回滚：尽力恢复旧热键
+                // Roll back: best-effort restore of the old hotkey
                 if let Some(old_hk) = app.hotkey {
                     let _ = manager.register(old_hk);
                 }
@@ -269,7 +286,7 @@ fn apply_hotkey_change(app: &mut ChromaApp, new_cfg: HotkeyConfig) {
             }
         }
     } else {
-        // 热键管理器不可用（系统不支持）：仅保存偏好
+        // No hotkey manager (unsupported system): only save the preference
         app.hotkey_config = new_cfg;
         app.hotkey_status = HotkeyStatus::Unavailable;
         app.save_config();
@@ -277,7 +294,8 @@ fn apply_hotkey_change(app: &mut ChromaApp, new_cfg: HotkeyConfig) {
     }
 }
 
-/// egui Key → global_hotkey Code（仅收录可作全局热键主键的常见键；修饰键返回 None）
+/// egui Key -> global_hotkey Code (common keys usable as global-hotkey main
+/// keys; modifiers return None)
 fn egui_key_to_code(key: Key) -> Option<Code> {
     Some(match key {
         Key::A => Code::KeyA, Key::B => Code::KeyB, Key::C => Code::KeyC,
@@ -313,11 +331,14 @@ fn egui_key_to_code(key: Key) -> Option<Code> {
     })
 }
 
-/// 行内右对齐下拉框：标签左对齐、控件统一贴面板右缘（中英文标签宽度不同，
-/// 左随标签会使右侧参差不齐）。row_w 为外层视口宽（ScrollArea::both 内
-/// available_width 不可靠）；控件右缘再留 8px 裕度不贴边。
-/// 宽度按全部选项实测：最长文案（Button 字体，与 ComboBox 按钮一致）
-/// + 箭头图标 + 内边距裕度，中英文随文案自动各自计算，切换选项不跳宽
+/// Right-aligned combo in a label row: labels stay left, controls align to
+/// the panel's right edge (label widths differ between languages, so
+/// following the label would leave a ragged right edge). row_w is the outer
+/// viewport width (available_width is unreliable inside ScrollArea::both);
+/// an 8px margin keeps controls off the edge.
+/// Width is measured from all options: longest label (Button font, matching
+/// the ComboBox button) + arrow icon + padding slack, computed per language,
+/// so switching the selected option never changes the width.
 fn right_aligned_combo(
     ui: &mut egui::Ui,
     row_w: f32,
@@ -338,7 +359,7 @@ fn right_aligned_combo(
                 .x
         })
         .fold(0.0_f32, f32::max);
-    // 箭头图标 + 图标与文字间距 + 按钮左右内边距 + 少量呼吸裕度
+    // Arrow icon + icon-text spacing + button padding + small breathing room
     let width = text_w + ui.spacing().icon_width + 24.0;
     let used = ui.cursor().left() - ui.max_rect().left();
     let gap = (row_w - used - width - 8.0).max(0.0);
@@ -359,7 +380,7 @@ fn render_pick_section(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeColor
         app.save_config();
     }
 
-    // 复制格式与自动复制强相关，紧跟其后
+    // Copy format is tied to auto-copy, so it follows right after
     ui.horizontal(|ui| {
         ui.label(RichText::new(get_text(app.lang).settings_copy_format).size(12.0).color(theme.text_primary));
         let fmt_labels: Vec<&str> = CopyFormat::ALL.iter().map(|f| f.label()).collect();
@@ -375,7 +396,8 @@ fn render_pick_section(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeColor
         });
     });
 
-    // WCAG 评级行开关：切换即时扩/缩面板高度（左侧色卡下方单行随开关显隐）
+    // WCAG rating row toggle: grows/shrinks the panel height immediately
+    // (the row below the color cards shows/hides with it)
     if ui
         .checkbox(&mut app.show_wcag, RichText::new(get_text(app.lang).settings_show_wcag).size(12.0).color(theme.text_primary))
         .changed()
@@ -384,8 +406,9 @@ fn render_pick_section(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeColor
         ui.ctx().send_viewport_cmd(ViewportCommand::InnerSize(app.detail_window_size()));
     }
 
-    // X11 无 /dev/input 读权限：ESC 硬件事件监听未启动，短按可能漏检，
-    // 提示加入 input 组（风格同热键警示条；hover 可复制命令；Wayland 不适用）
+    // X11 without /dev/input read permission: the ESC hardware listener is
+    // not running and short presses may be missed; hint to join the input
+    // group (same warning style as the hotkey hint; not applicable on Wayland)
     #[cfg(target_os = "linux")]
     if !crate::screen::wayland_session::is_wayland() && crate::screen::mouse_grab::esc_listener_denied() {
         ui.label(
@@ -399,9 +422,9 @@ fn render_pick_section(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeColor
 fn render_general_section(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeColors, row_w: f32) {
     section_title(ui, theme, get_text(app.lang).settings_general_section);
 
-    // 标签/控件两列：控件列统一右对齐（Grid 列宽随最长标签自适应，
-    // 右对齐需用 horizontal 行自行补足剩余宽度）
-    // 语言（文案现取：同帧内切换后下方各行标签立即跟随新语言）
+    // Label/control rows: controls right-aligned via horizontal rows with
+    // explicit gap filling (a Grid would size columns to the longest label)
+    // Language (texts fetched live: rows below follow a switch in the same frame)
     ui.horizontal(|ui| {
         ui.label(RichText::new(get_text(app.lang).settings_language).size(12.0).color(theme.text_primary));
         right_aligned_combo(
@@ -423,7 +446,7 @@ fn render_general_section(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeCo
     });
     ui.add_space(6.0);
 
-    // 主题
+    // Theme
     ui.horizontal(|ui| {
         ui.label(RichText::new(get_text(app.lang).settings_theme).size(12.0).color(theme.text_primary));
         let t = get_text(app.lang);
@@ -449,7 +472,8 @@ fn render_general_section(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeCo
     });
     ui.add_space(6.0);
 
-    // 关闭按钮行为（与右键重选语义一致：直接写 close_action）
+    // Close-button action (same semantics as the right-click re-choose:
+    // writes close_action directly)
     ui.horizontal(|ui| {
         ui.label(RichText::new(get_text(app.lang).settings_close_action).size(12.0).color(theme.text_primary));
         let close_label = match app.close_action {
@@ -480,8 +504,10 @@ fn render_general_section(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeCo
     });
     ui.add_space(6.0);
 
-    // 开机自启：状态现查系统（注册表/LaunchAgent/.desktop 即真相，不进 config）；
-    // 勾选框也右对齐：用实测尺寸占位（与下拉框右缘同线，含 8px 裕度）
+    // Autostart: state queried live from the system (registry / LaunchAgent /
+    // .desktop is the source of truth, not stored in config); the checkbox is
+    // right-aligned too, using its measured width (same right edge as the
+    // combos, with the 8px margin)
     ui.horizontal(|ui| {
         ui.label(RichText::new(get_text(app.lang).settings_autostart).size(12.0).color(theme.text_primary));
         let mut autostart_on = crate::autostart::is_enabled();
@@ -508,7 +534,8 @@ fn render_general_section(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeCo
     }
 }
 
-/// 恢复默认二次确认模态层（与关闭确认弹窗同构：遮罩 + 居中卡片 + ESC 取消）
+/// Reset-to-defaults confirmation modal (same pattern as the close dialog:
+/// backdrop + centered card + ESC cancels)
 pub fn render_reset_confirm(app: &mut ChromaApp, ui: &mut egui::Ui, ctx: &egui::Context, full_rect: egui::Rect) {
     let t = get_text(app.lang);
     let is_dark = app.is_dark_mode();
@@ -525,7 +552,7 @@ pub fn render_reset_confirm(app: &mut ChromaApp, ui: &mut egui::Ui, ctx: &egui::
     };
     let backdrop_layer = egui::LayerId::new(egui::Order::Middle, egui::Id::NULL.with("reset_backdrop"));
     ctx.layer_painter(backdrop_layer).rect_filled(full_rect, CornerRadius::same(8), backdrop_color);
-    // 吞掉背景点击，防止穿透到底层组件
+    // Swallow backdrop clicks so they never reach underlying widgets
     let _ = ui.interact(full_rect, egui::Id::NULL.with("reset_barrier"), egui::Sense::click());
 
     let mut dismiss = false;
@@ -586,10 +613,10 @@ pub fn render_reset_confirm(app: &mut ChromaApp, ui: &mut egui::Ui, ctx: &egui::
     }
 }
 
-/// 恢复默认（含热键重注册）；历史色板保留
+/// Reset to defaults (re-registers the hotkey); history palette is kept
 pub fn reset_to_defaults(app: &mut ChromaApp) {
     app.theme_preference = ThemePreference::Light;
-    app.lang = Language::Zh;
+    app.lang = Language::En;
     app.close_action = None;
     app.auto_copy = false;
     app.copy_format = CopyFormat::default();
@@ -606,7 +633,7 @@ pub fn reset_to_defaults(app: &mut ChromaApp) {
 
 fn render_about_section(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeColors) {
     let t = get_text(app.lang);
-    // 低频内容默认折叠：日常操作区一屏放下，免滚动
+    // Rarely used content collapsed by default so everyday controls fit one screen
     egui::CollapsingHeader::new(RichText::new(t.settings_about_section).strong().size(12.0).color(theme.text_secondary))
         .id_salt("settings_about")
         .default_open(false)
@@ -621,7 +648,7 @@ fn render_about_section(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeColo
                         .size(11.5)
                         .color(theme.text_secondary),
                 );
-                // 发现新版本：橙字提示 + 链接跳转 Release 页（不自动更新）
+                // New version found: orange hint + link to the Release page (no auto-update)
                 if let Some(info) = &app.update_info {
                     ui.label(
                         RichText::new(format!("{} {}", t.update_available, info.version))

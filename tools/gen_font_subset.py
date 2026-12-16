@@ -1,9 +1,12 @@
 # -*- coding: utf-8 -*-
-"""生成内嵌 CJK 子集字体 assets/ui_font.ttf
-字体源：Noto Sans CJK SC（= 思源黑体，Adobe/Google 联合开发，SIL OFL 1.1，可自由再分发）。
-仅保留界面所需字符（ASCII + 符号 + 全部源码中出现的非 ASCII 字符）。
-重新生成: python tools/gen_font_subset.py
-（可选参数：字体文件路径，默认取 noto-cjk-main/android 下的可变字体 TTC）
+"""Generate the embedded CJK subset font assets/ui_font.ttf
+Source: Noto Sans CJK SC (a.k.a. Source Han Sans, by Adobe/Google, SIL OFL 1.1,
+freely redistributable).
+Keeps only the characters the UI needs (ASCII + symbols + every non-ASCII
+character appearing in the source code).
+Regenerate: python tools/gen_font_subset.py
+(optional argument: font file path; defaults to the variable-font TTC under
+noto-cjk-main/android)
 """
 import re
 import sys
@@ -16,36 +19,39 @@ from fontTools.varLib import instancer
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_SRC = ROOT / "noto-cjk-main" / "android" / "NotoSansCJK-wght-400-900.ttf.ttc"
 SRC_FONT = Path(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT_SRC
-FONT_NUMBER = 3  # TTC 内序号：0=HK 1=JP 2=KR 3=SC(简体中文) 4=TC
-WEIGHT = 500  # Medium：补偿 Noto Regular 比雅黑略细的观感，小字号更清晰
+FONT_NUMBER = 3  # Index inside the TTC: 0=HK 1=JP 2=KR 3=SC (Simplified Chinese) 4=TC
+WEIGHT = 500  # Medium: slightly heavier than Regular for clearer small-size rendering
 OUT_FONT = ROOT / "assets" / "ui_font.ttf"
 
-# 1. 收集源码中实际用到的全部非 ASCII 字符（含中文、emoji、特殊符号）
+# 1. Collect every non-ASCII character actually used in the source (Chinese, emoji, symbols)
 chars = set()
 for rs in (ROOT / "src").rglob("*.rs"):
     text = rs.read_text(encoding="utf-8")
     chars.update(ch for ch in text if ord(ch) > 0x7F)
 
-# 2. 追加常用标点区（CJK 标点 U+3000-303F、全角形式 U+FF00-FFEF）与通用标点/符号
+# 2. Add common punctuation ranges (CJK U+3000-303F, fullwidth forms U+FF00-FFEF)
+#    plus general punctuation/symbols
 chars.update(chr(c) for c in range(0x3000, 0x3040))
 chars.update(chr(c) for c in range(0xFF00, 0xFFF0))
 chars.update("…—–‘’“”•·°±×÷™©®←↑→↓✓✗")
 
-# 3. ASCII 全集（数字/字母/常用符号，保证界面与颜色格式串完整渲染）
+# 3. Full ASCII (digits/letters/common symbols so UI and color format strings render completely)
 chars.update(chr(c) for c in range(0x20, 0x7F))
 
 unicodes = sorted(ord(c) for c in chars)
 print(f"subset chars: {len(unicodes)}")
 
-# 4. 加载 TTC 中的 SC 字体；若为可变字体则先实例化为静态 Medium
-#    （egui 的 ab_glyph 按默认实例渲染、不应用 wght 轴，必须提前固化字重）
+# 4. Load the SC face from the TTC; instantiate variable fonts to static Medium
+#    (egui's ab_glyph renders the default instance and ignores the wght axis,
+#    so the weight must be baked in beforehand)
 font = TTFont(str(SRC_FONT), fontNumber=FONT_NUMBER)
 if "fvar" in font:
     print(f"instancing variable font: wght={WEIGHT}")
     font = instancer.instantiateVariableFont(font, {"wght": WEIGHT}, inplace=True)
 
-# 5. OFL 合规：子集属 Modified Version，不得使用保留字体名 'Source' 作主名，
-#    且需保留原版权声明 + OFL 许可（随包附 assets/OFL.txt）。此处改写命名表：
+# 5. OFL compliance: the subset is a Modified Version and must not use the
+#    reserved name 'Source' as its primary name; the original copyright and the
+#    OFL license must be kept (bundled as assets/OFL.txt). Rewrite the name table:
 name = font["name"]
 family = "ChromaCraft UI"
 subfamily = "Medium"
@@ -72,14 +78,14 @@ name.setName(
     13, 3, 1, 0x409,
 )
 name.setName("https://openfontlicense.org", 14, 3, 1, 0x409)
-# 清掉其余语言/平台的旧命名记录（避免残留 Noto/Source 主名），
-# 以及可变字体残留的 PostScript 变体名（nameID 25/257/267）
+# Drop old name records for other languages/platforms (no leftover Noto/Source
+# primary names) and PostScript variation names from the variable font (nameID 25/257/267)
 name.names = [
     r for r in name.names
     if r.platformID == 3 and r.langID == 0x409 and r.nameID not in (25, 257, 267)
 ]
 
-# 6. 子集化
+# 6. Subset
 options = subset.Options()
 options.layout_features = ["*"]
 options.name_IDs = ["*"]

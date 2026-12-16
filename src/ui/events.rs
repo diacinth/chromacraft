@@ -8,22 +8,25 @@ use std::sync::atomic::Ordering;
 use tray_icon::TrayIconEvent;
 
 pub fn handle_system_events(app: &mut ChromaApp, ctx: &egui::Context) {
-    // 心跳与降频由 ChromaApp::pump_events 统一负责（ui/logic 双入口），
-    // 本函数只做事件分发，避免同帧重复注册心跳
+    // Heartbeat/throttling is owned by ChromaApp::pump_events (hooked into
+    // both ui and logic); this function only dispatches events
     handle_global_hotkey(app, ctx);
     handle_tray_event(app, ctx);
     handle_direct_tray_action(app, ctx);
 
-    // Wayland portal 热键绑定结果回写（失败时设置页展示不可用警示）
+    // Write back the Wayland portal hotkey binding result (settings shows an
+    // unavailable warning on failure)
     #[cfg(target_os = "linux")]
     if crate::screen::wayland_session::is_wayland() && crate::portal::hotkey_failed() {
         app.hotkey_status = crate::app::HotkeyStatus::Unavailable;
     }
 
-    // Wayland 托盘隐藏态（1x1 透明小窗）：用户从 Dash 点窗口项/Alt-Tab 切回时，
-    // 随后的鼠标点击会先投递给本窗——以“隐藏 1 秒后的首个鼠标按下”作唤回信号。
-    // 不用焦点判定：winit Wayland 从不上报 Focused 事件（focused 恒 false）；
-    // 保护期过滤缩窗过渡期的瞬时输入，避免刚隐藏就闪弹回
+    // Wayland tray-hidden state (1x1 transparent window): when the user picks
+    // the window from Dash / Alt-Tab, the following mouse click is delivered
+    // to this window first — use "first mouse press >1s after hiding" as the
+    // wake signal. Focus events are unusable (winit never reports Focused on
+    // Wayland); the grace period filters transient input during the shrink
+    // transition so the window does not bounce back immediately.
     #[cfg(target_os = "linux")]
     if app.wayland_hidden
         && app
@@ -38,7 +41,7 @@ pub fn handle_system_events(app: &mut ChromaApp, ctx: &egui::Context) {
         open_detail_window(app, ctx);
     }
 
-    // Wayland：Portal 全局热键（X11 热键在 Wayland 下收不到按键）
+    // Wayland: Portal global hotkey (X11 hotkeys never receive keys on Wayland)
     #[cfg(target_os = "linux")]
     if crate::screen::wayland_session::is_wayland()
         && crate::portal::take_hotkey()
@@ -48,8 +51,9 @@ pub fn handle_system_events(app: &mut ChromaApp, ctx: &egui::Context) {
         start_picking_mode(app, ctx);
     }
 
-    // 第二实例启动唤醒：带 "pick" 载荷直接取色（Wayland 下供系统自定义快捷键调用），
-    // 否则弹出主界面（随心跳轮询，隐藏态最迟 500ms 内响应）
+    // Second-instance wake: a "pick" payload starts picking directly (used by
+    // system custom shortcuts on Wayland), otherwise show the main window
+    // (polled with the heartbeat; responds within 500ms even when hidden)
     if let Some(pick) = app.poll_instance_wake()
         && !app.show_close_dialog
         && !app.show_update_dialog
@@ -64,7 +68,8 @@ pub fn handle_system_events(app: &mut ChromaApp, ctx: &egui::Context) {
 
 fn handle_global_hotkey(app: &mut ChromaApp, ctx: &egui::Context) {
     while let Ok(event) = GlobalHotKeyEvent::receiver().try_recv() {
-        // 模态弹窗/热键录制期间排空快捷键：不打断关闭决策，不把新热键自己当取色触发
+        // Drain hotkeys during modals/recording: never interrupt a close
+        // decision, and never treat the new hotkey itself as a pick trigger
         if app.show_close_dialog || app.show_reset_confirm || app.show_update_dialog || app.hotkey_recording {
             continue;
         }
@@ -84,7 +89,7 @@ fn handle_tray_event(app: &mut ChromaApp, ctx: &egui::Context) {
     }
 }
 
-// 消费后台线程直通分发的托盘指令
+// Consume tray commands forwarded by the background thread
 fn handle_direct_tray_action(app: &mut ChromaApp, ctx: &egui::Context) {
     match PENDING_TRAY_ACTION.swap(0, Ordering::SeqCst) {
         1 => open_detail_window(app, ctx),
@@ -103,16 +108,19 @@ fn handle_direct_tray_action(app: &mut ChromaApp, ctx: &egui::Context) {
 pub fn start_picking_mode(app: &mut ChromaApp, ctx: &egui::Context) {
     app.mode = AppMode::Picking;
     app.pick_start_time = Some(std::time::Instant::now());
-    // 下方首发命令不经 loupe 缓存：清空后由 loupe 首帧接管
+    // Commands sent below bypass the loupe cache; clear it so the loupe's
+    // first frame takes over
     app.last_loupe_rect = None;
 
-    // Wayland：XWayland 抓屏全黑且无全局拦截，走系统原生 PickColor 取色 UI
+    // Wayland: XWayland capture is all-black and has no global interception;
+    // use the system-native PickColor UI instead
     #[cfg(target_os = "linux")]
     if crate::screen::wayland_session::is_wayland() {
         crate::portal::request_pick();
-        // Wayland 上 winit 的 set_visible 是空操作（窗口藏不掉）：
-        // 改用 1x1 透明小窗让出屏幕，否则黑底会盖住系统 PickColor
-        // 取色器（它采样合成后的屏幕）；结果到达后回详情面板恢复
+        // set_visible is a no-op on Wayland (windows cannot be hidden): shrink
+        // to a 1x1 transparent window to free the screen, otherwise the black
+        // rect would cover the system PickColor UI (which samples the
+        // composited screen); restore the detail panel when the result arrives
         ctx.send_viewport_cmd(ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
         ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(1.0, 1.0)));
         app.window_visible = false;
@@ -122,13 +130,15 @@ pub fn start_picking_mode(app: &mut ChromaApp, ctx: &egui::Context) {
         return;
     }
 
-    // 安装低级鼠标钩子：取色期间拦截左键，避免点击穿透激活下层窗口
+    // Install the low-level mouse hook: intercept left clicks while picking
+    // so they never activate windows below
     #[cfg(target_os = "windows")]
     crate::screen::mouse_hook::start();
-    // Linux(X11)：X11 主动抓取拦截左键（同目的）
+    // Linux (X11): active pointer grab intercepts left clicks (same purpose)
     #[cfg(target_os = "linux")]
     crate::screen::mouse_grab::start();
-    // macOS：CGEventTap 拦截左键/滚轮（同目的；需辅助功能权限，未授权降级）
+    // macOS: CGEventTap intercepts clicks/wheel (needs Accessibility
+    // permission; degrades to polling without it)
     #[cfg(target_os = "macos")]
     crate::screen::macos_hook::start();
 
@@ -147,9 +157,9 @@ pub fn start_picking_mode(app: &mut ChromaApp, ctx: &egui::Context) {
 
     let safe_pos = calculate_safe_window_pos((mouse_x, mouse_y), loupe_size, screen_size, 22.0);
 
-    // 【关键优化：消除闪烁】
-    // 必须“先定位、先改尺寸、先置顶”，最后一步才 Visible(true)
-    // 如果先 Visible，Windows DWM 会在老位置和老尺寸（430 宽主界面）把残影闪现一下！
+    // Order matters to avoid a flash: position, resize and raise first,
+    // Visible(true) last. Showing first would let Windows DWM flash the old
+    // frame at the old position/size for one compositor tick.
     ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(loupe_size.0, loupe_size.1)));
     ctx.send_viewport_cmd(ViewportCommand::OuterPosition(safe_pos));
     ctx.send_viewport_cmd(ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
@@ -161,9 +171,11 @@ pub fn start_picking_mode(app: &mut ChromaApp, ctx: &egui::Context) {
 }
 
 fn open_detail_window(app: &mut ChromaApp, ctx: &egui::Context) {
-    // 若从取色状态直接切回主界面，确保钩子/抓取卸载、穿透关闭
+    // Switching back from picking: make sure hooks/grabs are released and
+    // click-through is turned off
     if app.mode == AppMode::Picking {
-        // 背景选色被其它入口打断：丢弃选色态，避免下次普通取色误写背景
+        // Background picking interrupted by another entry: drop the state so
+        // the next normal pick does not write the WCAG background
         app.wcag_bg_pick_active = false;
         app.last_loupe_rect = None;
         #[cfg(target_os = "windows")]
@@ -177,7 +189,8 @@ fn open_detail_window(app: &mut ChromaApp, ctx: &egui::Context) {
         crate::screen::macos_hook::stop();
     }
     app.mode = AppMode::Detail;
-    // Wayland 托盘隐藏态唤醒：清除空帧门控（否则窗口恢复了也不画内容）
+    // Waking from Wayland tray-hidden: clear the empty-frame gate (otherwise
+    // the restored window would still draw nothing)
     #[cfg(target_os = "linux")]
     {
         app.wayland_hidden = false;
@@ -185,8 +198,8 @@ fn open_detail_window(app: &mut ChromaApp, ctx: &egui::Context) {
     ctx.send_viewport_cmd(ViewportCommand::InnerSize(app.detail_window_size()));
     ctx.send_viewport_cmd(ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
     ctx.send_viewport_cmd(ViewportCommand::Visible(true));
-    // 最小化态唤起（Windows/macOS/X11 有效；Wayland 上为空操作，
-    // 其隐藏不借道最小化，由 1x1→详情尺寸的 InnerSize 恢复）
+    // Un-minimize (works on Windows/macOS/X11; a no-op on Wayland, whose
+    // hiding does not use minimize — the InnerSize change restores it there)
     ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
     app.window_visible = true;
     ctx.send_viewport_cmd(ViewportCommand::Focus);

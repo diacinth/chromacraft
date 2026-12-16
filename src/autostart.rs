@@ -1,6 +1,7 @@
-//! 开机自启：状态以系统为准（不进 settings.json）。
-//! Windows 写 HKCU Run 注册表值；macOS 写 LaunchAgent plist；Linux 写 XDG autostart .desktop。
-//! 自启项统一带 --tray：登录时静默进托盘不弹窗。
+//! Autostart at login: state lives in the system, not in settings.json.
+//! Windows writes an HKCU Run registry value; macOS writes a LaunchAgent plist;
+//! Linux writes an XDG autostart .desktop entry.
+//! Every entry passes --tray so login starts silently in the tray.
 
 #[cfg(not(target_os = "windows"))]
 use std::io::Error;
@@ -11,7 +12,8 @@ const RUN_VALUE_NAME: &str = "ChromaCraft";
 #[cfg(not(target_os = "windows"))]
 const ENTRY_FILE_NAME: &str = "com.chromacraft.ColorPicker";
 
-/// 当前是否已设置开机自启（每次现查系统，设置页 checkbox 据此显示）
+/// Whether autostart is currently enabled (queried live from the system;
+/// drives the settings checkbox)
 pub fn is_enabled() -> bool {
     #[cfg(target_os = "windows")]
     {
@@ -27,7 +29,7 @@ pub fn is_enabled() -> bool {
     }
 }
 
-/// 开/关开机自启；失败返回 io::Error（UI 弹 toast 提示）
+/// Enables/disables autostart; returns io::Error on failure (UI shows a toast)
 pub fn set_enabled(on: bool) -> Result<()> {
     let exe = std::env::current_exe()?;
     #[cfg(target_os = "windows")]
@@ -84,7 +86,7 @@ mod windows {
         s.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
-    /// 读取 Run\ChromaCraft 值（不存在返回 None）
+    /// Reads the Run\ChromaCraft value (None if absent)
     pub fn query_run_value() -> Option<String> {
         let subkey = wide_nul(RUN_KEY);
         let name = wide_nul(super::RUN_VALUE_NAME);
@@ -109,7 +111,7 @@ mod windows {
         Some(String::from_utf16_lossy(&buf[..end]))
     }
 
-    /// 写入/删除 Run\ChromaCraft = "exe路径" --tray
+    /// Writes/deletes Run\ChromaCraft = "exe path" --tray
     pub fn set_run_value(on: bool, exe: &str) -> Result<()> {
         let subkey = wide_nul(RUN_KEY);
         let name = wide_nul(super::RUN_VALUE_NAME);
@@ -145,7 +147,8 @@ mod macos {
         Some(PathBuf::from(home).join("Library/LaunchAgents").join(format!("{}.plist", super::ENTRY_FILE_NAME)))
     }
 
-    /// LaunchAgent：登录即启动（--tray 静默进托盘）；不 launchctl load，下次登录生效
+    /// LaunchAgent: runs at login (--tray starts silently in the tray);
+    /// no launchctl load, takes effect at next login
     pub fn plist_content(exe: &str) -> String {
         format!(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
@@ -182,7 +185,8 @@ mod linux {
         Some(base.join("autostart").join(format!("{}.desktop", super::ENTRY_FILE_NAME)))
     }
 
-    /// XDG autostart 桌面项（GNOME/KDE/Xfce 通用）；Exec 路径加引号防空格
+    /// XDG autostart desktop entry (works on GNOME/KDE/Xfce); Exec path is
+    /// quoted to survive spaces
     pub fn desktop_content(exe: &str) -> String {
         format!(
             "[Desktop Entry]\n\

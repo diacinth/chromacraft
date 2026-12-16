@@ -1,21 +1,26 @@
-//! Wayland 会话的 Portal 通道（仅 Linux 编译）：
-//! - PickColor portal：系统原生取色 UI（GNOME/KDE 自带放大镜），实时瞄准、
-//!   点击返回真实屏幕像素色。Wayland 安全模型禁止应用直接读屏，这是正规通道
-//! - GlobalShortcuts portal：Wayland 下 X11 全局热键收不到按键（注册在 XWayland
-//!   里但 compositor 不转发），经 compositor 正规通道绑定取色热键（可配置）
+//! Portal channels for Wayland sessions (Linux only):
+//! - PickColor portal: the system-native color picker UI (GNOME/KDE ship a
+//!   magnifier) that returns the real screen pixel color on click. Wayland's
+//!   security model forbids direct screen reads; this is the sanctioned path
+//! - GlobalShortcuts portal: X11 global hotkeys never receive keys under
+//!   Wayland (registered inside XWayland, not forwarded by the compositor);
+//!   bind the pick hotkey through the compositor instead (configurable)
 //!
-//! ashpd 是异步 API：专用线程跑 current-thread tokio runtime，
-//! UI 线程经原子标记触发、经 Mutex 槽位取结果（与托盘指令的解耦方式一致）
+//! ashpd is an async API: a dedicated thread runs a current-thread tokio
+//! runtime; the UI thread triggers via atomic flags and reads results from
+//! Mutex slots (same decoupling pattern as tray commands)
 
 use crate::color::ColorModel;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-/// 应用身份（portal 权限管理/Dash 窗口匹配/.desktop 文件名共用同一 ID）
+/// Application identity (shared by portal permission management, Dash window
+/// matching and the .desktop file name)
 const APP_ID: &str = "com.chromacraft.ColorPicker";
 
-/// 安装用户级 .desktop 与图标（幂等，内容变化时覆写）：
-/// portal 注册 app_id 需校验应用存在；顺带修复 GNOME Dash 通用占位图标
+/// Installs a user-level .desktop entry and icon (idempotent, rewritten on
+/// content change): portal app_id registration requires the app to exist;
+/// also gives GNOME Dash a proper icon instead of the generic placeholder
 fn ensure_desktop_entry() {
     let Ok(data_dir) = std::env::var("XDG_DATA_HOME")
         .or_else(|_| std::env::var("HOME").map(|h| format!("{h}/.local/share")))
@@ -27,7 +32,7 @@ fn ensure_desktop_entry() {
     };
     let exe = exe.to_string_lossy().into_owned();
 
-    // 图标：释放内嵌 PNG 到 hicolor 主题目录（Icon= 按名查找）
+    // Icon: extract the embedded PNG into the hicolor theme dir (Icon= lookup by name)
     let icon_dir = format!("{data_dir}/icons/hicolor/256x256/apps");
     let icon_path = format!("{icon_dir}/{APP_ID}.png");
     if std::fs::create_dir_all(&icon_dir).is_ok() && !std::path::Path::new(&icon_path).exists() {
@@ -36,8 +41,9 @@ fn ensure_desktop_entry() {
 
     let apps_dir = format!("{data_dir}/applications");
     let desktop_path = format!("{apps_dir}/{APP_ID}.desktop");
-    // Actions 供 GNOME Dash 右键菜单使用（菜单本身由 Shell 生成，应用只能提供动作项）；
-    // 单实例架构下“新建窗口”映射为唤回主界面
+    // Actions feed the GNOME Dash right-click menu (the menu itself is built
+    // by the Shell; the app only provides action entries). In the single-instance
+    // architecture "open main window" maps to recalling the existing window
     let content = format!(
         "[Desktop Entry]\n\
          Type=Application\n\
@@ -60,56 +66,59 @@ fn ensure_desktop_entry() {
          Name[zh_CN]=\u{6253}\u{5f00}\u{4e3b}\u{754c}\u{9762}\n\
          Exec=\"{exe}\"\n"
     );
-    // 内容一致则不重写（避免每次启动刷 mtime 触发桌面数据库重建）
+    // Skip rewriting identical content (avoids bumping mtime on every launch,
+    // which would trigger desktop database rebuilds)
     if std::fs::read_to_string(&desktop_path).map(|s| s == content).unwrap_or(false) {
         return;
     }
     if std::fs::create_dir_all(&apps_dir).is_ok() && std::fs::write(&desktop_path, content).is_ok() {
-        // 刷新桌面数据库（失败不影响 portal：它直接读 .desktop 文件）
+        // Refresh the desktop database (failure is harmless: portals read the
+        // .desktop file directly)
         let _ = std::process::Command::new("update-desktop-database")
             .arg(&apps_dir)
             .status();
     }
 }
 
-/// 取色请求标记（UI 置位，portal 线程消费）
+/// Pick request flag (set by the UI, consumed by the portal thread)
 static PICK_REQUEST: AtomicBool = AtomicBool::new(false);
-/// 取色完成槽位：Some(Ok)=颜色，Some(Err)=失败（用户取消/portal 缺失）
+/// Pick result slot: Some(Ok) = color, Some(Err) = failure (user cancel / missing portal)
 static PICK_RESULT: OnceLock<Mutex<Option<Result<ColorModel, ()>>>> = OnceLock::new();
-/// 热键激活标记（portal 线程置位，UI 消费）
+/// Hotkey activation flag (set by the portal thread, consumed by the UI)
 static HOTKEY_FIRED: AtomicBool = AtomicBool::new(false);
-/// 热键绑定失败标记（compositor 不支持/被拒；设置页展示警示）
+/// Hotkey binding failure flag (unsupported compositor / denied; shown as a
+/// warning on the settings page)
 static HOTKEY_FAILED: AtomicBool = AtomicBool::new(false);
-/// 热线程只启动一次
+/// The portal thread is spawned only once
 static SPAWNED: AtomicBool = AtomicBool::new(false);
 
 fn result_slot() -> &'static Mutex<Option<Result<ColorModel, ()>>> {
     PICK_RESULT.get_or_init(|| Mutex::new(None))
 }
 
-/// UI 调用：请求一次取色（幂等；已有请求在途时忽略）
+/// UI call: request one pick (idempotent; ignored while a request is in flight)
 pub fn request_pick() {
     ensure_runtime(None);
     PICK_REQUEST.store(true, Ordering::SeqCst);
 }
 
-/// UI 每帧调用：取回取色结果（无结果返回 None；取消/失败返回 Some(Err)）
+/// UI per-frame call: take the pick result (None if pending; Some(Err) on cancel/failure)
 pub fn take_pick_result() -> Option<Result<ColorModel, ()>> {
     result_slot().lock().ok()?.take()
 }
 
-/// UI 每帧调用：消费 Portal 全局热键激活标记
+/// UI per-frame call: consume the portal global hotkey activation flag
 pub fn take_hotkey() -> bool {
     HOTKEY_FIRED.swap(false, Ordering::SeqCst)
 }
 
-/// UI 调用：热键绑定是否失败（供设置页展示不可用警示）
+/// UI call: whether hotkey binding failed (settings page shows an unavailable warning)
 pub fn hotkey_failed() -> bool {
     HOTKEY_FAILED.load(Ordering::SeqCst)
 }
 
-/// 启动 portal 后台线程（幂等）：取色服务 + 全局热键绑定
-/// trigger：用户配置的热键（portal 语法，如 "CTRL+ALT+c"）；None 则回退默认
+/// Spawns the portal background thread (idempotent): pick service + global hotkey binding.
+/// trigger: user-configured hotkey in portal syntax (e.g. "CTRL+ALT+c"); None falls back to the default
 pub fn ensure_runtime(trigger: Option<String>) {
     if SPAWNED.swap(true, Ordering::SeqCst) {
         return;
@@ -123,26 +132,31 @@ pub fn ensure_runtime(trigger: Option<String>) {
         else {
             return;
         };
-        // 单线程 runtime 上 spawn 的任务只在 block_on 让出时推进，
-        // 用 join 同时驱动两个循环（而非 spawn 后立即 block_on 其一）
+        // Tasks spawned on a current-thread runtime only progress while
+        // block_on yields; join drives both loops concurrently (instead of
+        // spawning and then blocking on just one)
         rt.block_on(async {
-            // portal 注册 app_id 要求系统里存在同名 .desktop（App info not found 否则拒绝），
-            // 裸跑二进制没有安装记录，先自动写入用户级 .desktop
+            // Portal app_id registration requires a matching .desktop entry to
+            // exist (otherwise rejected with "App info not found"); a bare
+            // binary has no installation record, so write a user-level entry first
             ensure_desktop_entry();
-            // 非沙箱应用必须向 portal 注册 app_id，否则 PickColor/GlobalShortcuts
-            // 一律拒绝（NotAllowed: An app id is required）；失败不致命，继续尝试
+            // Non-sandboxed apps must register their app_id with the portal,
+            // otherwise PickColor/GlobalShortcuts are rejected (NotAllowed:
+            // An app id is required); failure is not fatal, keep trying
             if let Ok(app_id) = APP_ID.parse::<ashpd::AppID>()
                 && let Err(err) = ashpd::register_host_app(app_id).await
             {
                 eprintln!("Portal app-id registration failed: {err}");
             }
-            // 热键绑定独立任务：失败（compositor 不支持 GlobalShortcuts）不影响取色
+            // Hotkey binding is an independent task: failure (compositor lacks
+            // GlobalShortcuts) does not affect picking
             futures_util::join!(hotkey_task(trigger), pick_loop());
         });
     });
 }
 
-/// 取色服务循环：等待 UI 请求，经系统原生取色 UI 取回颜色
+/// Pick service loop: waits for UI requests and fetches colors via the
+/// system-native picker UI
 async fn pick_loop() {
     loop {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
@@ -159,7 +173,7 @@ async fn pick_loop() {
     }
 }
 
-/// 系统原生取色 UI（GNOME/KDE 自带放大镜取色器），返回 0.0-1.0 RGB
+/// System-native picker UI (GNOME/KDE magnifier picker), returns 0.0-1.0 RGB
 async fn pick_color_once() -> Result<ColorModel, ashpd::Error> {
     use ashpd::desktop::screenshot::{ColorOptions, ScreenshotProxy};
     let proxy = ScreenshotProxy::new().await?;
@@ -173,11 +187,13 @@ async fn pick_color_once() -> Result<ColorModel, ashpd::Error> {
     ))
 }
 
-/// 绑定取色热键并监听激活。
-/// portal 会持久化已批准的触发键且 preferred_trigger 仅对新 ID 生效（GNOME 实测），
-/// 故 shortcut ID 由触发键指纹派生：改键 = 新 ID = 无历史记录 = 强制采用新键；
-/// 改回旧键则回到旧 ID，恢复的历史绑定正好就是该键。全程只 bind 一次：
-/// 同会话二次 bind 会被 GNOME 拒绝并杀死整条监听链路
+/// Binds the pick hotkey and listens for activations.
+/// The portal persists approved triggers and preferred_trigger only applies
+/// to new IDs, so the shortcut ID is derived from a fingerprint of the trigger:
+/// changing the key yields a new ID with no history, forcing the new key;
+/// switching back returns to the old ID whose stored binding is exactly that
+/// key. Bind only once per session: a second bind is rejected by GNOME and
+/// kills the whole listener chain
 async fn hotkey_task(trigger: String) {
     use ashpd::desktop::global_shortcuts::{GlobalShortcuts, NewShortcut};
     use ashpd::desktop::CreateSessionOptions;
@@ -194,14 +210,16 @@ async fn hotkey_task(trigger: String) {
             .await?
             .response()?;
 
-        // 实际生效的触发键（首次绑定会弹 compositor 确认框，用户可改选其它键）
+        // The actually effective trigger (first bind shows a compositor
+        // confirmation dialog where the user may choose a different key)
         for s in bound.shortcuts() {
             println!("Portal hotkey bound: id={} trigger={}", s.id(), s.trigger_description());
         }
 
         let mut stream = proxy.receive_activated().await?;
         while let Some(activated) = stream.next().await {
-            // 按 ID 匹配（而非触发键）：用户在确认框里改选了其它键也能正常触发
+            // Match by ID (not trigger): still fires if the user chose a
+            // different key in the confirmation dialog
             if activated.shortcut_id() == shortcut_id {
                 HOTKEY_FIRED.store(true, Ordering::SeqCst);
             }
@@ -215,7 +233,7 @@ async fn hotkey_task(trigger: String) {
     }
 }
 
-/// 触发键指纹（FNV-1a）：派生稳定且随改键变化的 shortcut ID
+/// Trigger fingerprint (FNV-1a): derives a stable shortcut ID that changes with the key
 fn fnv1a(s: &str) -> u32 {
     let mut hash: u32 = 0x811c9dc5;
     for b in s.bytes() {

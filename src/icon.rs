@@ -1,4 +1,4 @@
-/// 生成 64x64 极富科技感的圆角吸管图标
+/// Generates the 64x64 rounded eyedropper app icon
 pub fn generate_app_icon() -> eframe::egui::IconData {
     let width = 64;
     let height = 64;

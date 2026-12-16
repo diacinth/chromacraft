@@ -19,8 +19,9 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      # Linux：eframe/x11 与 ksni(D-Bus) 所需系统库
-      # 注意：托盘用 ksni 后端，不再需要 libgtk-3-dev / libayatana-appindicator3-dev
+      # Linux: system libraries required by eframe/x11 and ksni (D-Bus).
+      # The tray uses the ksni backend, so libgtk-3-dev /
+      # libayatana-appindicator3-dev are no longer needed
       - name: Install Linux system deps
         if: runner.os == 'Linux'
         run: |
@@ -34,7 +35,8 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      # 三平台完整类型检查：防止单平台 cfg 分支的编译错误漏网
+      # Full type check on all three platforms so errors in platform-specific
+      # cfg branches cannot slip through
       - name: Cargo check
         run: cargo check --locked --all-targets
 

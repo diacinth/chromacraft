@@ -5,42 +5,47 @@ edition = "2024"
 license = "MIT"
 
 [dependencies]
-# GUI 框架
+# GUI framework
 eframe = { version = "0.38", features = ["wayland", "x11"] }
 egui = "0.38"
 image = { version = "0.25", default-features = false, features = ["ico", "png", "jpeg"] }
 
-# 剪贴板支持
+# Clipboard support
 arboard = "3.7"
 
-# 历史调色板导出文件对话框：Linux 走 xdg-portal（ashpd 已在依赖栈，避免拉 GTK），
-# tokio 后端与现有 ashpd 一致；Windows/macOS 原生后端
+# File dialog for palette export: Linux uses xdg-portal (ashpd is already in
+# the dependency stack, avoids pulling GTK); tokio backend matches ashpd;
+# Windows/macOS use the native backend
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
 
-# 启动后台检查 GitHub Releases 新版本（阻塞式、无 tokio 依赖，全平台）；
-# ring 后端避开 aws-lc-sys 的 C 交叉编译（Windows 上 Linux target 纯 check 可行）
+# Background check for new GitHub Releases at startup (blocking, no tokio
+# dependency, all platforms); the ring backend avoids aws-lc-sys C cross
+# compilation (pure-Rust cargo check for Linux targets works on Windows)
 ureq = { version = "3", default-features = false, features = ["json", "rustls-no-provider", "rustls-webpki-roots", "gzip"] }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 
-# 配置持久化
+# Config persistence
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 directories = "6.0"
 
-# 全局快捷键与系统托盘
+# Global hotkeys
 global-hotkey = "0.11"
 
-# 单实例锁：防止双开导致双托盘图标与热键注册失败
+# Single-instance lock: prevents double tray icons and hotkey registration
+# failures from a second instance
 single-instance = "0.3"
 
-# 托盘与菜单：Linux 用 ksni（D-Bus StatusNotifier，自带工作线程）；
-# 默认 libappindicator 后端要求主线程跑 GTK 主循环，eframe/winit 不驱动它，图标根本不显示；
-# muda 默认特性带 gtk3，Linux 上必须关掉，否则仍拉 GTK 系统库依赖
+# Tray and menus: Linux uses ksni (D-Bus StatusNotifier with its own worker
+# thread); the default libappindicator backend needs a GTK main loop on the
+# main thread, which eframe/winit does not drive, so the icon never shows.
+# muda's default features include gtk3 and must be disabled on Linux to avoid
+# GTK system library dependencies
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 tray-icon = "0.28"
 muda = "0.22"
 
-# Windows API：获取屏幕像素和鼠标全局坐标
+# Windows API: screen pixels and global cursor position
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
@@ -50,22 +55,23 @@ windows-sys = { version = "0.101", features = [
     "Win32_System_LibraryLoader",
     "Win32_System_Threading",
     "Win32_System_Registry",
-    # RegCreateKeyExW 签名引用 SECURITY_ATTRIBUTES，需 Win32_Security 才会导出
+    # RegCreateKeyExW's signature references SECURITY_ATTRIBUTES, which is
+    # only exported with Win32_Security
     "Win32_Security",
 ] }
 
-# macOS 专用依赖
+# macOS-specific dependencies
 [target.'cfg(target_os = "macos")'.dependencies]
 core-graphics = "0.25"
 core-foundation = "0.10"
 
-# Linux 专用依赖
+# Linux-specific dependencies
 [target.'cfg(target_os = "linux")'.dependencies]
 tray-icon = { version = "0.28", default-features = false, features = ["ksni"] }
 muda = { version = "0.22", default-features = false }
 x11rb = { version = "0.14", features = ["all-extensions"] }
 libc = "0.2"
-# Wayland 取色：xdg-desktop-portal（PickColor 系统取色器 + GlobalShortcuts 全局热键）
+# Wayland picking: xdg-desktop-portal (PickColor system picker + GlobalShortcuts hotkeys)
 ashpd = { version = "0.14.3", default-features = false, features = ["tokio", "screenshot", "global_shortcuts"] }
 tokio = { version = "1.54.1", features = ["rt", "time"] }
 futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
@@ -75,8 +81,8 @@ futures-util = { version = "0.3.34", default-features = false, features = ["std"
 winresource = "0.1"
 
 [profile.release]
-opt-level = 3          # 最大优化
-lto = true             # 开启链接时优化（跨 crate 内联）
-codegen-units = 1      # 降低并行编译单元以换取更极致的体积与速度优化
-panic = "abort"        # 去掉栈展开符号，大幅缩减二进制体积
-strip = true           # 自动剥离 debug 符号（不需要再手动跑 strip 命令）
+opt-level = 3          # maximum optimization
+lto = true             # link-time optimization (cross-crate inlining)
+codegen-units = 1      # fewer codegen units for better size/speed optimization
+panic = "abort"        # drop unwinding symbols, greatly shrinking the binary
+strip = true           # strip debug symbols automatically

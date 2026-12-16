@@ -30,7 +30,8 @@ jobs:
             target: aarch64-apple-darwin
             artifact: chromacraft-macos-arm64
             binary: chromacraft
-          # Intel runner（macos-13）已退役，x64 目标在 arm64 runner 上交叉编译（Apple 工具链原生支持）
+          # Intel runners (macos-13) are retired; cross-compile the x64 target
+          # on the arm64 runner (natively supported by the Apple toolchain)
           - os: macos-latest
             target: x86_64-apple-darwin
             artifact: chromacraft-macos-x64
@@ -65,13 +66,13 @@ jobs:
           cp assets/icon.icns "$APP/Contents/Resources/icon.icns"
           cp assets/OFL.txt "dist/${{ matrix.artifact }}/OFL.txt"
           if [ -f LICENSE ]; then cp LICENSE "dist/${{ matrix.artifact }}/LICENSE"; fi
-          # 同步 bundle 版本号与 Cargo.toml，避免发布时忘记手改 plist
+          # Sync the bundle version with Cargo.toml so the plist never needs manual edits
           VER=$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)"/\1/')
           /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $VER" "$APP/Contents/Info.plist"
           /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VER" "$APP/Contents/Info.plist"
-          # 未签名分发：ad-hoc 签名避免 Apple Silicon 上直接报“已损坏”
+          # Unsigned distribution: ad-hoc signing avoids the "damaged" error on Apple Silicon
           codesign --force --sign - "$APP"
-          # ditto 保留 .app 目录结构与符号链接（zip 命令会破坏 bundle）
+          # ditto preserves the .app directory structure and symlinks (zip breaks bundles)
           ditto -c -k --keepParent "$APP" "dist/${{ matrix.artifact }}.zip"
 
       - name: Package (zip)
@@ -82,7 +83,8 @@ jobs:
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item "target/${{ matrix.target }}/release/${{ matrix.binary }}" $stage
           if (Test-Path LICENSE) { Copy-Item LICENSE $stage }
-          # OFL 合规：内嵌字体为 Noto Sans CJK 子集，分发时必须附带许可全文
+          # OFL compliance: the embedded font is a Noto Sans CJK subset; the
+          # full license must ship with the distribution
           Copy-Item assets/OFL.txt $stage
           Compress-Archive -Path "$stage/*" -DestinationPath "dist/${{ matrix.artifact }}.zip"
 
@@ -106,8 +108,9 @@ jobs:
       - name: Checksums
         run: cd dist && sha256sum *.zip > SHA256SUMS.txt
 
-      # Release 说明取 CHANGELOG 中当前版本段落（## [x.y.z] 到下一个 ## 之前），
-      # 末尾附 GitHub 自动生成的 PR/贡献者列表与 Full Changelog 链接
+      # Release notes come from the current version's CHANGELOG section
+      # (## [x.y.z] up to the next ##), followed by GitHub-generated PR/
+      # contributor lists and the Full Changelog link
       - name: Extract release notes from CHANGELOG
         run: |
           VER="${GITHUB_REF_NAME#v}"

@@ -8,11 +8,12 @@ pub mod settings;
 
 use eframe::egui::Pos2;
 
-/// 计算在屏幕可见范围内的安全窗口坐标（支持多显示器、负坐标与翻转）
-/// 
-/// - `cursor`: 鼠标物理全局屏幕坐标 (x, y)（支持副屏的负数或跨屏大坐标）
-/// - `win_size`: 当前窗口宽高 (width, height)
-/// - `offset`: 窗口距离鼠标指针的默认外边距（如 20.0）
+/// Compute a window position that stays inside the visible screen area
+/// (multi-monitor, negative and cross-screen coordinates supported).
+///
+/// - `cursor`: physical global cursor position (x, y)
+/// - `win_size`: window (width, height)
+/// - `offset`: default margin between the window and the cursor
 pub fn calculate_safe_window_pos(
     cursor: (i32, i32),
     win_size: (f32, f32),
@@ -23,14 +24,14 @@ pub fn calculate_safe_window_pos(
 
     #[cfg(target_os = "windows")]
     {
-        // 窗口尺寸仅边界翻转/Clamp 需要
+        // Window size is only needed for edge flipping/clamping
         let (w, h) = win_size;
         use windows_sys::Win32::Graphics::Gdi::{
             GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
         };
         use windows_sys::Win32::Foundation::POINT;
 
-        // 精准获取光标当前所在的具体监视器矩形
+        // Resolve the exact monitor rect the cursor is on
         let pt = POINT { x: cursor.0, y: cursor.1 };
         let h_mon = unsafe { MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST) };
         let mut mi: MONITORINFO = unsafe { std::mem::zeroed() };
@@ -42,21 +43,21 @@ pub fn calculate_safe_window_pos(
             let top = mi.rcMonitor.top as f32;
             let bottom = mi.rcMonitor.bottom as f32;
 
-            // 如果右侧放不下，翻转到左侧
+            // Flip to the left if it does not fit on the right
             let mut x = if cx + offset + w > right {
                 cx - offset - w
             } else {
                 cx + offset
             };
 
-            // 如果下方放不下，翻转到上方
+            // Flip above if it does not fit below
             let mut y = if cy + offset + h > bottom {
                 cy - offset - h
             } else {
                 cy + offset
             };
 
-            // 在该监视器内安全 Clamp
+            // Clamp safely inside this monitor
             x = x.clamp(left + 2.0, right - w - 2.0);
             y = y.clamp(top + 2.0, bottom - h - 2.0);
 
@@ -64,8 +65,9 @@ pub fn calculate_safe_window_pos(
         }
     }
 
-    // macOS：CGGetActiveDisplayList 取光标所在显示器全局 point 矩形，
-    // 与 CGEvent 坐标同坐标系（无需 Retina 换算），做与 Windows 等价的翻转/Clamp
+    // macOS: CGGetActiveDisplayList gives the cursor's display rect in global
+    // points — the same coordinate space as CGEvent (no Retina conversion);
+    // apply the same flip/clamp as Windows
     #[cfg(target_os = "macos")]
     {
         use core_graphics::display::{CGDisplay, CGPoint};
@@ -96,7 +98,7 @@ pub fn calculate_safe_window_pos(
         }
     }
 
-    // Linux(X11)：RandR 取活跃显示器矩形（与 query_pointer 同为像素坐标）
+    // Linux (X11): RandR active monitor rects (pixel coordinates, same as query_pointer)
     #[cfg(target_os = "linux")]
     {
         let monitor_rect = crate::screen::x11_conn::with_conn(|conn, screen| {
@@ -126,11 +128,12 @@ pub fn calculate_safe_window_pos(
         }
     }
 
-    // 回退：无法取到显示器矩形时自然跟随
+    // Fallback when no monitor rect is available: follow the cursor naturally
     Pos2::new(cx + offset, cy + offset)
 }
 
-/// 在给定显示器矩形内做边缘翻转与安全 Clamp（与 Windows 分支同策略）
+/// Edge flipping and safe clamping inside a monitor rect (same policy as the
+/// Windows branch)
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn flip_and_clamp(
     cursor: (f32, f32),

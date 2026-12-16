@@ -1,10 +1,10 @@
 fn main() {
-    // winresource 仅在 Windows 宿主上作为 build-dependency 存在，
-    // 必须用 cfg 门控编译（非 Windows 宿主上该 crate 不可用）
+    // winresource only exists as a build-dependency on Windows hosts,
+    // so its use must be cfg-gated (the crate is unavailable elsewhere)
     #[cfg(target_os = "windows")]
     {
-        // 宿主是 Windows 但目标可能是 macOS/Linux（交叉 cargo check），
-        // 需按 CARGO_CFG_TARGET_OS 判断，否则 winresource 报错
+        // The host may be Windows while the target is macOS/Linux (cross
+        // cargo check); gate on CARGO_CFG_TARGET_OS or winresource errors out
         if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
             let mut res = winresource::WindowsResource::new();
             res.set_icon("assets/icon.ico");
