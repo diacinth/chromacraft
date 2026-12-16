@@ -10,8 +10,13 @@ use global_hotkey::hotkey::{Code, Modifiers};
 
 pub fn render_settings_panel(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeColors) {
     let ctx = ui.ctx().clone();
+    // 更新检查结果由事件泵统一取走（app.update_info），关于区仅展示
 
-    ui.allocate_ui(Vec2::new(ui.available_width(), app.detail_panel_height()), |ui| {
+    // 右侧留 14px 边距：下拉框/长文案不贴窗口边框（英文文案更长）。
+    // 尺寸命令生效前的过渡帧里 available_width 可能仍是旧小窗宽度，
+    // 减边距后必须兜底非负（egui 对负 desired size 直接 panic）
+    let panel_w = (ui.available_width() - 14.0).max(0.0);
+    ui.allocate_ui(Vec2::new(panel_w, app.detail_panel_height()), |ui| {
         // 标题栏（固定行高：horizontal_centered 会占满剩余高度，必须先限高）
         ui.allocate_ui(Vec2::new(ui.available_width(), 28.0), |ui| {
             ui.horizontal_centered(|ui| {
@@ -28,12 +33,15 @@ pub fn render_settings_panel(app: &mut ChromaApp, ui: &mut egui::Ui, theme: Them
         });
         ui.add_space(4.0);
 
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        // 横向滚动兜底：未来更长文案/更大 DPI 下内容超宽时可滚动查看，不裁切。
+        // 注意：both 滚动区内 available_width 是内容宽（可增长）非视口宽，
+        // 右对齐行必须用外层视口宽 panel_w 显式限宽，否则控件被推出右缘
+        egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
             render_hotkey_section(app, ui, theme, &ctx);
             ui.add_space(8.0);
-            render_pick_section(app, ui, theme);
+            render_pick_section(app, ui, theme, panel_w);
             ui.add_space(8.0);
-            render_general_section(app, ui, theme);
+            render_general_section(app, ui, theme, panel_w);
             ui.add_space(8.0);
             render_about_section(app, ui, theme);
         });
@@ -137,8 +145,8 @@ fn capture_hotkey_recording(app: &mut ChromaApp, ctx: &egui::Context) {
             _ => None,
         });
         if let Some((mods, code)) = clipboard_combo {
-            #[cfg(target_os = "macos")]
-            let mods = Modifiers::META;
+            // macOS 剪贴板快捷键是 Cmd+C/X/V（其它平台 Ctrl）
+            let mods = if cfg!(target_os = "macos") { Modifiers::META } else { mods };
             return Some(Some(Ok((mods, code))));
         }
         // 遍历全部按下事件取最后一个有效结果：不能遇首个无效键就提前报错，
@@ -305,7 +313,43 @@ fn egui_key_to_code(key: Key) -> Option<Code> {
     })
 }
 
-fn render_pick_section(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeColors) {
+/// 行内右对齐下拉框：标签左对齐、控件统一贴面板右缘（中英文标签宽度不同，
+/// 左随标签会使右侧参差不齐）。row_w 为外层视口宽（ScrollArea::both 内
+/// available_width 不可靠）；控件右缘再留 8px 裕度不贴边。
+/// 宽度按全部选项实测：最长文案（Button 字体，与 ComboBox 按钮一致）
+/// + 箭头图标 + 内边距裕度，中英文随文案自动各自计算，切换选项不跳宽
+fn right_aligned_combo(
+    ui: &mut egui::Ui,
+    row_w: f32,
+    id: &str,
+    options: &[&str],
+    selected: impl Into<egui::WidgetText>,
+    contents: impl FnOnce(&mut egui::Ui),
+) {
+    let font = egui::FontId::new(
+        ui.style().text_styles[&egui::TextStyle::Button].size,
+        ui.style().text_styles[&egui::TextStyle::Button].family.clone(),
+    );
+    let text_w = options
+        .iter()
+        .map(|s| {
+            ui.fonts_mut(|f| f.layout_no_wrap(s.to_string(), font.clone(), Color32::WHITE))
+                .size()
+                .x
+        })
+        .fold(0.0_f32, f32::max);
+    // 箭头图标 + 图标与文字间距 + 按钮左右内边距 + 少量呼吸裕度
+    let width = text_w + ui.spacing().icon_width + 24.0;
+    let used = ui.cursor().left() - ui.max_rect().left();
+    let gap = (row_w - used - width - 8.0).max(0.0);
+    ui.add_space(gap);
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(selected)
+        .width(width)
+        .show_ui(ui, contents);
+}
+
+fn render_pick_section(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeColors, row_w: f32) {
     section_title(ui, theme, get_text(app.lang).settings_pick_section);
 
     if ui
@@ -318,20 +362,17 @@ fn render_pick_section(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeColor
     // 复制格式与自动复制强相关，紧跟其后
     ui.horizontal(|ui| {
         ui.label(RichText::new(get_text(app.lang).settings_copy_format).size(12.0).color(theme.text_primary));
-        ui.add_space(6.0);
-        egui::ComboBox::from_id_salt("copy_format")
-            .selected_text(app.copy_format.label())
-            .width(90.0)
-            .show_ui(ui, |ui| {
-                for fmt in CopyFormat::ALL {
-                    if ui
-                        .selectable_value(&mut app.copy_format, fmt, fmt.label())
-                        .changed()
-                    {
-                        app.save_config();
-                    }
+        let fmt_labels: Vec<&str> = CopyFormat::ALL.iter().map(|f| f.label()).collect();
+        right_aligned_combo(ui, row_w, "copy_format", &fmt_labels, app.copy_format.label(), |ui| {
+            for fmt in CopyFormat::ALL {
+                if ui
+                    .selectable_value(&mut app.copy_format, fmt, fmt.label())
+                    .changed()
+                {
+                    app.save_config();
                 }
-            });
+            }
+        });
     });
 
     // WCAG 评级行开关：切换即时扩/缩面板高度（左侧色卡下方单行随开关显隐）
@@ -342,18 +383,34 @@ fn render_pick_section(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeColor
         app.save_config();
         ui.ctx().send_viewport_cmd(ViewportCommand::InnerSize(app.detail_window_size()));
     }
+
+    // X11 无 /dev/input 读权限：ESC 硬件事件监听未启动，短按可能漏检，
+    // 提示加入 input 组（风格同热键警示条；hover 可复制命令；Wayland 不适用）
+    #[cfg(target_os = "linux")]
+    if !crate::screen::wayland_session::is_wayland() && crate::screen::mouse_grab::esc_listener_denied() {
+        ui.label(
+            RichText::new(get_text(app.lang).settings_input_group_hint)
+                .size(11.0)
+                .color(Color32::from_rgb(230, 120, 40)),
+        );
+    }
 }
 
-fn render_general_section(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeColors) {
+fn render_general_section(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeColors, row_w: f32) {
     section_title(ui, theme, get_text(app.lang).settings_general_section);
 
-    egui::Grid::new("settings_general").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-        // 语言（文案现取：同帧内切换后下方各行标签立即跟随新语言）
+    // 标签/控件两列：控件列统一右对齐（Grid 列宽随最长标签自适应，
+    // 右对齐需用 horizontal 行自行补足剩余宽度）
+    // 语言（文案现取：同帧内切换后下方各行标签立即跟随新语言）
+    ui.horizontal(|ui| {
         ui.label(RichText::new(get_text(app.lang).settings_language).size(12.0).color(theme.text_primary));
-        egui::ComboBox::from_id_salt("settings_lang")
-            .selected_text(match app.lang { Language::Zh => "中文", Language::En => "English" })
-            .width(110.0)
-            .show_ui(ui, |ui| {
+        right_aligned_combo(
+            ui,
+            row_w,
+            "settings_lang",
+            &["中文", "English"],
+            match app.lang { Language::Zh => "中文", Language::En => "English" },
+            |ui| {
                 let mut new_lang = app.lang;
                 let mut changed = false;
                 changed |= ui.selectable_value(&mut new_lang, Language::Zh, "中文").changed();
@@ -361,18 +418,25 @@ fn render_general_section(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeCo
                 if changed {
                     app.set_language(new_lang);
                 }
-            });
-        ui.end_row();
+            },
+        );
+    });
+    ui.add_space(6.0);
 
-        // 主题
+    // 主题
+    ui.horizontal(|ui| {
         ui.label(RichText::new(get_text(app.lang).settings_theme).size(12.0).color(theme.text_primary));
-        egui::ComboBox::from_id_salt("settings_theme")
-            .selected_text(match app.theme_preference {
+        let t = get_text(app.lang);
+        right_aligned_combo(
+            ui,
+            row_w,
+            "settings_theme",
+            &[t.theme_light, t.theme_dark],
+            match app.theme_preference {
                 ThemePreference::Light => get_text(app.lang).theme_light,
                 ThemePreference::Dark => get_text(app.lang).theme_dark,
-            })
-            .width(110.0)
-            .show_ui(ui, |ui| {
+            },
+            |ui| {
                 let t = get_text(app.lang);
                 let mut changed = false;
                 changed |= ui.selectable_value(&mut app.theme_preference, ThemePreference::Light, t.theme_light).changed();
@@ -380,20 +444,27 @@ fn render_general_section(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeCo
                 if changed {
                     app.save_config();
                 }
-            });
-        ui.end_row();
+            },
+        );
+    });
+    ui.add_space(6.0);
 
-        // 关闭按钮行为（与右键重选语义一致：直接写 close_action）
+    // 关闭按钮行为（与右键重选语义一致：直接写 close_action）
+    ui.horizontal(|ui| {
         ui.label(RichText::new(get_text(app.lang).settings_close_action).size(12.0).color(theme.text_primary));
         let close_label = match app.close_action {
             None => get_text(app.lang).settings_close_ask,
             Some(CloseAction::MinimizeToTray) => get_text(app.lang).close_option_tray,
             Some(CloseAction::Quit) => get_text(app.lang).close_option_quit,
         };
-        egui::ComboBox::from_id_salt("settings_close")
-            .selected_text(close_label)
-            .width(200.0)
-            .show_ui(ui, |ui| {
+        let t = get_text(app.lang);
+        right_aligned_combo(
+            ui,
+            row_w,
+            "settings_close",
+            &[t.settings_close_ask, t.close_option_tray, t.close_option_quit],
+            close_label,
+            |ui| {
                 let t = get_text(app.lang);
                 let mut new_val = app.close_action;
                 let mut changed = false;
@@ -404,8 +475,25 @@ fn render_general_section(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeCo
                     app.close_action = new_val;
                     app.save_config();
                 }
-            });
-        ui.end_row();
+            },
+        );
+    });
+    ui.add_space(6.0);
+
+    // 开机自启：状态现查系统（注册表/LaunchAgent/.desktop 即真相，不进 config）；
+    // 勾选框也右对齐：用实测尺寸占位（与下拉框右缘同线，含 8px 裕度）
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(get_text(app.lang).settings_autostart).size(12.0).color(theme.text_primary));
+        let mut autostart_on = crate::autostart::is_enabled();
+        let box_w = ui.spacing().icon_width;
+        let used = ui.cursor().left() - ui.max_rect().left();
+        let gap = (row_w - used - box_w - 8.0).max(0.0);
+        ui.add_space(gap);
+        if ui.checkbox(&mut autostart_on, "").changed()
+            && crate::autostart::set_enabled(autostart_on).is_err()
+        {
+            app.toast_msg = Some((get_text(app.lang).autostart_failed.to_string(), std::time::Instant::now()));
+        }
     });
 
     ui.add_space(6.0);
@@ -533,6 +621,15 @@ fn render_about_section(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeColo
                         .size(11.5)
                         .color(theme.text_secondary),
                 );
+                // 发现新版本：橙字提示 + 链接跳转 Release 页（不自动更新）
+                if let Some(info) = &app.update_info {
+                    ui.label(
+                        RichText::new(format!("{} {}", t.update_available, info.version))
+                            .size(11.0)
+                            .color(Color32::from_rgb(230, 120, 40)),
+                    );
+                    ui.hyperlink_to("↗", info.url.as_str());
+                }
             });
             ui.label(RichText::new(t.settings_about_desc).size(11.5).color(theme.text_secondary));
             ui.horizontal(|ui| {

@@ -13,6 +13,15 @@ image = { version = "0.25", default-features = false, features = ["ico", "png", 
 # 剪贴板支持
 arboard = "3.7"
 
+# 历史调色板导出文件对话框：Linux 走 xdg-portal（ashpd 已在依赖栈，避免拉 GTK），
+# tokio 后端与现有 ashpd 一致；Windows/macOS 原生后端
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
+
+# 启动后台检查 GitHub Releases 新版本（阻塞式、无 tokio 依赖，全平台）；
+# ring 后端避开 aws-lc-sys 的 C 交叉编译（Windows 上 Linux target 纯 check 可行）
+ureq = { version = "3", default-features = false, features = ["json", "rustls-no-provider", "rustls-webpki-roots", "gzip"] }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+
 # 配置持久化
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
@@ -40,6 +49,9 @@ windows-sys = { version = "0.101", features = [
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_System_LibraryLoader",
     "Win32_System_Threading",
+    "Win32_System_Registry",
+    # RegCreateKeyExW 签名引用 SECURITY_ATTRIBUTES，需 Win32_Security 才会导出
+    "Win32_Security",
 ] }
 
 # macOS 专用依赖

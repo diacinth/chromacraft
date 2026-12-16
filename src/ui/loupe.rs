@@ -55,6 +55,10 @@ pub fn render_loupe_view(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeCol
     // 改用 X11 主动抓取拦截左键，点击不会下发到下层窗口（同 Windows 钩子方案）
     #[cfg(target_os = "linux")]
     crate::screen::mouse_grab::start();
+    // macOS：CGEventTap 拦截左键/滚轮（需辅助功能权限；未授权时
+    // is_active=false，回退轮询+egui 原生输入，保持历史行为）
+    #[cfg(target_os = "macos")]
+    crate::screen::macos_hook::start();
 
     // 1. ESC 检测
     if check_escape(app, ui, &ctx) {
@@ -100,8 +104,14 @@ pub fn render_loupe_view(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeCol
         22.0, // 与鼠标指针的边距
     );
 
-    ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(loupe_size.0, loupe_size.1)));
-    ctx.send_viewport_cmd(ViewportCommand::OuterPosition(safe_pos));
+    // 仅变化时下发 viewport 命令：每帧重发同值 InnerSize/OuterPosition
+    // 在 X11 下会引发窗口抖动；进/出取色态时缓存已清空，首帧必发
+    let rect = (safe_pos, Vec2::new(loupe_size.0, loupe_size.1));
+    if app.last_loupe_rect != Some(rect) {
+        app.last_loupe_rect = Some(rect);
+        ctx.send_viewport_cmd(ViewportCommand::InnerSize(rect.1));
+        ctx.send_viewport_cmd(ViewportCommand::OuterPosition(rect.0));
+    }
 
     // 5. 绘制放大镜外框与网格
     draw_loupe_container(ui, theme);
@@ -117,8 +127,8 @@ pub fn render_loupe_view(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeCol
 }
 
 /// 滚轮调节采样半径：上滚 +1 档（采样更多像素、格子更细），下滚 -1 档。
-/// Windows 穿透/X11 grab 下窗口收不到 egui 滚轮，经拦截层槽位回传；
-/// macOS 无拦截层且窗口跟随光标，egui 原生滚轮可达
+/// Windows 穿透/X11 grab/macOS tap 下窗口收不到 egui 滚轮，经拦截层槽位回传；
+/// 拦截未就绪时 egui 原生滚轮兜底（macOS 无辅助功能权限时的主路径）
 fn handle_zoom_scroll(app: &mut ChromaApp, ui: &egui::Ui) {
     #[allow(unused_mut)]
     let mut steps = 0i32;
@@ -130,7 +140,11 @@ fn handle_zoom_scroll(app: &mut ChromaApp, ui: &egui::Ui) {
     {
         steps += crate::screen::mouse_grab::take_scroll();
     }
-    // egui 原生滚轮兜底（macOS 主路径；其它平台钩子/抓取未就绪时窗口未穿透也可达）。
+    #[cfg(target_os = "macos")]
+    {
+        steps += crate::screen::macos_hook::take_scroll();
+    }
+    // egui 原生滚轮兜底（拦截层未就绪时窗口未穿透也可达；macOS 无辅助功能权限时的主路径）。
     // 0.38 已无 raw_scroll_delta，改从原始 MouseWheel 事件聚合：每帧只计一档，
     // 避免 smooth_scroll_delta 跨帧平滑导致一次滚动重复调档
     let egui_delta: f32 = ui.input(|i| {
@@ -201,8 +215,12 @@ fn check_escape(app: &mut ChromaApp, ui: &mut egui::Ui, ctx: &egui::Context) -> 
         }
         #[cfg(target_os = "linux")]
         crate::screen::mouse_grab::stop();
+        #[cfg(target_os = "macos")]
+        crate::screen::macos_hook::stop();
         // 取消背景选色：保留原背景色不变
         app.wcag_bg_pick_active = false;
+        // 回详情窗会改尺寸位置：作废放大镜窗口缓存
+        app.last_loupe_rect = None;
         if app.initial_launch {
             ctx.send_viewport_cmd(ViewportCommand::Visible(false));
             app.window_visible = false;
@@ -325,7 +343,8 @@ fn check_color_picked(
         }
     };
 
-    // 其他平台：Linux 优先消费抓取拦截的左键（不穿透）；抓取未生效（如 Wayland）回退轮询
+    // 其他平台：优先消费拦截层回传的左键（不穿透）；拦截未生效时回退轮询
+    // （Linux 如 Wayland；macOS 无辅助功能权限）
     #[cfg(not(target_os = "windows"))]
     let clicked = {
         #[cfg(target_os = "linux")]
@@ -343,11 +362,22 @@ fn check_color_picked(
                 false
             }
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "macos")]
         {
-            let global_clicked = is_ready && ScreenTracker::is_left_clicked();
-            let egui_clicked = ui.input(|i| i.pointer.primary_clicked() || i.pointer.any_click());
-            global_clicked || egui_clicked
+            // macOS：优先消费 tap 拦截的左键（不穿透）；未授权/未就绪时
+            // 回退轮询+egui 判定（历史行为，点击会穿透到下层窗口）
+            let tap_click = crate::screen::macos_hook::try_recv_click().ok();
+            if !is_ready {
+                // 启动保护期内的点击直接丢弃
+                false
+            } else if tap_click.is_some() {
+                true
+            } else if !crate::screen::macos_hook::is_active() {
+                ScreenTracker::is_left_clicked()
+                    || ui.input(|i| i.pointer.primary_clicked() || i.pointer.any_click())
+            } else {
+                false
+            }
         }
     };
 
@@ -359,6 +389,8 @@ fn check_color_picked(
         }
         #[cfg(target_os = "linux")]
         crate::screen::mouse_grab::stop();
+        #[cfg(target_os = "macos")]
+        crate::screen::macos_hook::stop();
         // WCAG 背景选色态：确认只写对比背景色，不改当前色/历史/自动复制
         if app.wcag_bg_pick_active {
             app.wcag_bg_pick_active = false;
@@ -371,6 +403,7 @@ fn check_color_picked(
         app.initial_launch = false;
         app.mode = AppMode::Detail;
         app.pick_start_time = None;
+        app.last_loupe_rect = None;
 
         let detail_size = app.detail_window_size();
         let safe_detail_pos = calculate_safe_window_pos(

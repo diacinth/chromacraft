@@ -2,6 +2,7 @@
 #![cfg_attr(all(not(debug_assertions), target_os = "windows"), windows_subsystem = "windows")]
 
 mod app;
+mod autostart;
 mod color;
 mod i18n;
 mod icon;
@@ -10,6 +11,7 @@ mod portal;
 mod screen;
 mod theme;
 mod ui;
+mod update;
 
 use app::ChromaApp;
 use eframe::egui::{FontData, FontDefinitions, FontFamily, IconData, Vec2, ViewportBuilder};
@@ -70,7 +72,9 @@ fn main() -> Result<(), eframe::Error> {
     }
     if std::env::args().any(|a| a == "--help" || a == "-h") {
         println!("ChromaCraft {} — 跨平台屏幕取色器", env!("CARGO_PKG_VERSION"));
-        println!("用法: chromacraft [--pick]   --pick: 直接取色（已有实例则唤醒其取色）");
+        println!("用法: chromacraft [--pick] [--tray]");
+        println!("  --pick: 直接取色（已有实例则唤醒其取色）");
+        println!("  --tray: 启动即静默进托盘不弹窗（开机自启项统一携带）");
         return Ok(());
     }
 
@@ -97,6 +101,9 @@ fn main() -> Result<(), eframe::Error> {
         }
 
     let icon_data = load_custom_icon().unwrap_or_else(|| Arc::new(icon::generate_app_icon()));
+
+    // 启动后台查一次新版本（失败静默，设置关于区被动提示）
+    update::spawn_check();
 
     // Linux 降噪：托盘已改用 ksni（D-Bus）后端，不再依赖 GTK 主循环
     #[cfg(target_os = "linux")]

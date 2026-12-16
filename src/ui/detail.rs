@@ -5,9 +5,12 @@ use crate::theme::{ThemeColors, ThemePreference};
 use crate::ui::palette::render_palette_panel;
 use arboard::Clipboard;
 use eframe::egui::{self, Color32, CornerRadius, Key, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2, ViewportCommand};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub fn render_detail_view(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeColors) {
+    // 导出结果轮询：到达即弹 toast（失败也走统一浮层，与已复制提示同风格）
+    poll_export_result(app);
     let ctx = ui.ctx().clone();
     let win_size = app.detail_window_size();
     ctx.send_viewport_cmd(ViewportCommand::InnerSize(win_size));
@@ -17,7 +20,7 @@ pub fn render_detail_view(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeCo
     ui.painter().rect_stroke(full_rect, CornerRadius::same(8), Stroke::new(1.0, theme.border_color), StrokeKind::Outside);
 
     // 模态锁：弹窗开启时，底层全部组件进入 disabled 状态，彻底禁止 hover 与输入
-    let is_modal_open = app.show_close_dialog || app.show_reset_confirm;
+    let is_modal_open = app.show_close_dialog || app.show_reset_confirm || app.show_update_dialog;
     let mut toast_anchor = Pos2::ZERO;
     ui.add_enabled_ui(!is_modal_open, |ui| {
         ui.horizontal_top(|ui| {
@@ -66,6 +69,8 @@ pub fn render_detail_view(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeCo
         render_close_dialog(app, ui, &ctx, full_rect);
     } else if app.show_reset_confirm {
         crate::ui::settings::render_reset_confirm(app, ui, &ctx, full_rect);
+    } else if app.show_update_dialog {
+        render_update_dialog(app, ui, &ctx, full_rect);
     }
 }
 
@@ -343,6 +348,159 @@ fn render_close_dialog(app: &mut ChromaApp, ui: &mut egui::Ui, ctx: &egui::Conte
     }
 }
 
+/// 新版本主动弹窗（与关闭确认同款模态模式）：前往下载跳 Release 页 /
+/// 跳过此版本（持久化，同版本不再主动打扰）/ 稍后（下次启动再提）。
+/// 仅在详情页渲染：取色/隐藏态置位的弹窗延迟到回详情页才弹出
+fn render_update_dialog(app: &mut ChromaApp, ui: &mut egui::Ui, ctx: &egui::Context, full_rect: Rect) {
+    let t = get_text(app.lang);
+    let is_dark = app.is_dark_mode();
+    let Some(info) = app.update_info.clone() else {
+        app.show_update_dialog = false;
+        return;
+    };
+
+    // 键盘支持：ESC = 稍后
+    if ctx.input(|i| i.key_pressed(Key::Escape)) {
+        app.show_update_dialog = false;
+        return;
+    }
+
+    let mut download = false;
+    let mut skip = false;
+    let mut later = false;
+
+    // 全屏遮罩截断点击（同关闭确认弹窗：点击背景触发聚焦高光）
+    let backdrop_color = if is_dark {
+        Color32::from_black_alpha(155)
+    } else {
+        Color32::from_black_alpha(85)
+    };
+    let backdrop_layer = egui::LayerId::new(egui::Order::Middle, egui::Id::NULL.with("backdrop"));
+    ctx.layer_painter(backdrop_layer)
+        .rect_filled(full_rect, CornerRadius::same(8), backdrop_color);
+    let bg_resp = ui.interact(full_rect, egui::Id::NULL.with("modal_barrier"), Sense::click());
+    if bg_resp.clicked() {
+        app.modal_flash_until = Some(Instant::now() + Duration::from_millis(250));
+        ctx.request_repaint();
+    }
+    let is_flashing = if let Some(until) = app.modal_flash_until {
+        if Instant::now() < until {
+            ctx.request_repaint();
+            true
+        } else {
+            app.modal_flash_until = None;
+            false
+        }
+    } else {
+        false
+    };
+    let border_color = if is_flashing {
+        Color32::from_rgb(0, 120, 240)
+    } else if is_dark {
+        Color32::from_white_alpha(35)
+    } else {
+        Color32::from_black_alpha(30)
+    };
+    let border_width = if is_flashing { 1.8 } else { 1.0 };
+
+    egui::Window::new("##update_modal")
+        .title_bar(false)
+        .collapsible(false)
+        .resizable(false)
+        .order(egui::Order::Foreground)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .fixed_size([352.0, 168.0])
+        .frame(
+            egui::Frame::NONE
+                .corner_radius(CornerRadius::same(12))
+                .fill(if is_dark { Color32::from_rgb(32, 33, 36) } else { Color32::WHITE })
+                .stroke(Stroke::new(border_width, border_color))
+                .inner_margin(egui::Margin::symmetric(20, 16)),
+        )
+        .show(ctx, |ui| {
+            // 顶栏：应用主色圆点 + 标题 + 右上角微关闭（= 稍后）
+            ui.horizontal(|ui| {
+                let (dot_rect, _) = ui.allocate_exact_size(Vec2::new(10.0, 10.0), Sense::hover());
+                ui.painter().circle_filled(dot_rect.center(), 5.0, app.current_color.to_color32());
+                ui.add_space(4.0);
+                ui.label(RichText::new(t.update_dialog_title).strong().size(14.0).color(if is_dark { Color32::WHITE } else { Color32::from_rgb(20, 20, 20) }));
+
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let (x_rect, x_resp) = ui.allocate_exact_size(Vec2::new(22.0, 22.0), Sense::click());
+                    let x_color = if x_resp.hovered() { Color32::from_rgb(235, 75, 75) } else { Color32::from_gray(135) };
+                    let c = Pos2::new(x_rect.center().x, x_rect.center().y + 0.5);
+                    ui.painter().line_segment([Pos2::new(c.x - 3.5, c.y - 3.5), Pos2::new(c.x + 3.5, c.y + 3.5)], Stroke::new(1.3, x_color));
+                    ui.painter().line_segment([Pos2::new(c.x - 3.5, c.y + 3.5), Pos2::new(c.x + 3.5, c.y - 3.5)], Stroke::new(1.3, x_color));
+                    if x_resp.clicked() {
+                        later = true;
+                    }
+                });
+            });
+
+            ui.add_space(12.0);
+
+            // 版本对比 + 下载引导（不自动下载/替换二进制，更新动作由用户掌控）
+            let body = t.update_dialog_body
+                .replace("{current}", env!("CARGO_PKG_VERSION"))
+                .replace("{latest}", &info.version);
+            ui.label(RichText::new(body).size(12.5).color(if is_dark { Color32::from_gray(210) } else { Color32::from_rgb(50, 50, 50) }));
+
+            ui.add_space(14.0);
+
+            let (sep_rect, _) = ui.allocate_exact_size(Vec2::new(312.0, 1.0), Sense::hover());
+            ui.painter().rect_filled(sep_rect, CornerRadius::ZERO, if is_dark { Color32::from_white_alpha(15) } else { Color32::from_black_alpha(14) });
+
+            ui.add_space(10.0);
+
+            // 底部操作区：跳过此版本（左） 稍后 / 前往下载（右）
+            ui.horizontal(|ui| {
+                let skip_text_color = if is_dark { Color32::from_gray(160) } else { Color32::from_gray(100) };
+                if ui.add(egui::Button::new(RichText::new(t.update_skip_btn).size(12.0).color(skip_text_color)).frame(false)).clicked() {
+                    skip = true;
+                }
+
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let download_btn = egui::Button::new(RichText::new(t.update_download_btn).size(12.5).color(Color32::WHITE).strong())
+                        .fill(Color32::from_rgb(0, 114, 214))
+                        .corner_radius(CornerRadius::same(6))
+                        .min_size(Vec2::new(84.0, 28.0));
+                    if ui.add(download_btn).clicked() {
+                        download = true;
+                    }
+
+                    ui.add_space(8.0);
+
+                    let cancel_stroke = if is_dark {
+                        Stroke::new(1.0, Color32::from_white_alpha(35))
+                    } else {
+                        Stroke::new(1.0, Color32::from_black_alpha(35))
+                    };
+                    let cancel_text_color = if is_dark { Color32::from_gray(230) } else { Color32::from_rgb(40, 40, 40) };
+                    let later_btn = egui::Button::new(RichText::new(t.update_later_btn).size(12.5).color(cancel_text_color))
+                        .fill(if is_dark { Color32::from_white_alpha(15) } else { Color32::from_black_alpha(6) })
+                        .stroke(cancel_stroke)
+                        .corner_radius(CornerRadius::same(6))
+                        .min_size(Vec2::new(60.0, 28.0));
+                    if ui.add(later_btn).clicked() {
+                        later = true;
+                    }
+                });
+            });
+        });
+
+    if download {
+        ctx.open_url(egui::OpenUrl::new_tab(info.url));
+        app.show_update_dialog = false;
+    } else if skip {
+        // 持久化跳过：同版本重启后不再主动弹（设置关于区橙字提示保留）
+        app.skipped_version = Some(info.version);
+        app.save_config();
+        app.show_update_dialog = false;
+    } else if later {
+        app.show_update_dialog = false;
+    }
+}
+
 fn render_rich_choice_card<F: FnOnce()>(
     ui: &mut egui::Ui,
     icon_type: u8,
@@ -544,26 +702,45 @@ fn render_switch_actions(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeCol
 }
 
 fn render_history_dots(app: &mut ChromaApp, ui: &mut egui::Ui) {
-    ui.horizontal(|ui| {
+    let t = get_text(app.lang);
+    // 色点按实际可用宽度自适应：满 20 色 + 末尾 ⤓ 按钮单行铺开（留 ≥2px 余量防换行），
+    // 色少时封顶 24px 不无限放大；选中圈半径+1.5 仍在格子内
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 1.5;
         ui.add_space(12.0);
+        let n = app.history.len().max(1);
+        // 末尾按钮占位（文字宽 + 最小 16）与前后间距
+        let btn_w = ui
+            .fonts_mut(|f| f.layout_no_wrap("⤓".to_string(), egui::FontId::proportional(12.0), Color32::WHITE))
+            .size()
+            .x
+            .max(16.0);
+        // 尺寸量化到 2px 台阶：色数增长时行高缓变，避免频繁挤动下方布局
+        let dot = (((ui.available_width() - btn_w - (n + 1) as f32 * 1.5 - 4.0) / n as f32)
+            .clamp(12.0, 24.0)
+            / 2.0)
+            .floor()
+            * 2.0;
         let mut selected_history = None;
         let is_dark = app.is_dark_mode();
 
         for hist in &app.history {
-            let (rect, response) = ui.allocate_exact_size(Vec2::new(24.0, 24.0), Sense::click());
+            let (rect, response) = ui.allocate_exact_size(Vec2::splat(dot), Sense::click());
             let is_current = *hist == app.current_color;
+            // hover 提示该色的格式值（跟随设置里的复制格式，默认 HEX）
+            let response = response.on_hover_text(app.copy_format.format_color(hist));
 
-            ui.painter().circle_filled(rect.center(), 10.0, hist.to_color32());
+            ui.painter().circle_filled(rect.center(), dot / 2.0 - 1.5, hist.to_color32());
 
             let hist_stroke = if is_dark {
                 Color32::from_rgba_unmultiplied(255, 255, 255, 60)
             } else {
                 Color32::from_black_alpha(25)
             };
-            ui.painter().circle_stroke(rect.center(), 10.0, Stroke::new(1.0, hist_stroke));
+            ui.painter().circle_stroke(rect.center(), dot / 2.0 - 1.5, Stroke::new(1.0, hist_stroke));
 
             if is_current {
-                ui.painter().circle_stroke(rect.center(), 13.0, Stroke::new(2.5, Color32::from_rgb(0, 120, 240)));
+                ui.painter().circle_stroke(rect.center(), dot / 2.0, Stroke::new(2.0, Color32::from_rgb(0, 120, 240)));
             }
 
             if response.clicked() {
@@ -574,14 +751,83 @@ fn render_history_dots(app: &mut ChromaApp, ui: &mut egui::Ui) {
         if let Some(color) = selected_history {
             app.set_color(color);
         }
+
+        // 导出入口：历史行末尾小按钮（去按钮内边距压窄占位），弹菜单选格式
+        // （对话框在后台线程，不阻塞 UI）
+        let export_resp = ui
+            .add(
+                egui::Button::new(RichText::new("⤓").size(12.0))
+                    .min_size(Vec2::new(16.0, 16.0))
+                    .frame(false),
+            )
+            .on_hover_text(t.history_export_hint);
+        egui::Popup::menu(&export_resp).show(|ui| {
+            if ui.button(t.export_gpl).clicked() {
+                export_history(app, true);
+                ui.close();
+            }
+            if ui.button(t.export_hex).clicked() {
+                export_history(app, false);
+                ui.close();
+            }
+        });
     });
+}
+
+/// 导出历史调色板：后台线程弹保存对话框并写文件（取消静默），
+/// 结果经一次性槽位回传，UI 帧轮询 poll_export_result 弹 toast
+fn export_history(app: &mut ChromaApp, gpl: bool) {
+    let colors: Vec<ColorModel> = app.history.iter().copied().collect();
+    let slot: Arc<Mutex<Option<(bool, usize)>>> = Arc::new(Mutex::new(None));
+    let slot_tx = slot.clone();
+    std::thread::spawn(move || {
+        let dialog = rfd::FileDialog::new().set_file_name(if gpl { "chromacraft-palette.gpl" } else { "chromacraft-palette.txt" });
+        let dialog = if gpl {
+            dialog.add_filter("GIMP Palette", &["gpl"])
+        } else {
+            dialog.add_filter("Text", &["txt"])
+        };
+        let Some(path) = dialog.save_file() else { return };
+        let content = if gpl {
+            let mut s = String::from("GIMP Palette\nName: ChromaCraft\nColumns: 0\n#\n");
+            for c in &colors {
+                s.push_str(&format!("{:3} {:3} {:3}\t{}\n", c.r, c.g, c.b, c.to_hex()));
+            }
+            s
+        } else {
+            colors.iter().map(|c| format!("{}\n", c.to_hex())).collect()
+        };
+        let ok = std::fs::write(&path, content).is_ok();
+        *slot_tx.lock().unwrap() = Some((ok, colors.len()));
+    });
+    app.pending_export = Some(slot);
+}
+
+/// 每帧轮询导出结果（后台对话框期间 UI 照常渲染），到达后弹 toast
+fn poll_export_result(app: &mut ChromaApp) {
+    let result = app.pending_export.as_ref().and_then(|s| s.lock().unwrap().take());
+    if let Some((ok, n)) = result {
+        app.pending_export = None;
+        let t = get_text(app.lang);
+        let msg = if ok {
+            if app.lang == Language::Zh {
+                format!("{} {n} 色", t.export_ok)
+            } else {
+                format!("{} {n} colors", t.export_ok)
+            }
+        } else {
+            t.export_failed.to_string()
+        };
+        app.toast_msg = Some((msg, Instant::now()));
+    }
 }
 
 fn render_color_cards_and_strip(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeColors) {
     ui.horizontal(|ui| {
         ui.add_space(12.0);
 
-        let bar_width = 24.0;
+        // 渐变竖条：当前色的明暗阶梯（tint 1.3 提亮 → 0.45 压暗，中间为当前色）
+        let bar_width = 32.0;
         let bar_height = 230.0;
         let (bar_rect, _) = ui.allocate_exact_size(Vec2::new(bar_width, bar_height), Sense::hover());
 
@@ -699,7 +945,10 @@ fn render_card(app: &mut ChromaApp, ui: &mut egui::Ui, title: &str, theme: Theme
         _ => String::new(),
     };
 
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(335.0, 42.0), Sense::hover());
+    // 卡片右缘与工具栏 English 按钮右边框对齐（工具栏右边距 14），
+    // 宽度随渐变竖条占位实算，不再硬编码
+    let card_w = (ui.available_width() - 14.0).max(200.0);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(card_w, 42.0), Sense::hover());
     ui.painter().rect_filled(rect, CornerRadius::same(6), theme.card_bg);
     ui.painter().rect_stroke(rect, CornerRadius::same(6), Stroke::new(1.0, theme.card_border), StrokeKind::Outside);
 
@@ -779,29 +1028,54 @@ fn render_copy_button(app: &mut ChromaApp, ui: &mut egui::Ui, theme: ThemeColors
     }
 }
 
-/// macOS 未获屏幕录制权限时的引导横幅（其它平台编译为空）
+/// macOS 权限引导横幅（屏幕录制/辅助功能；其它平台编译为空）
 fn render_permission_banner(app: &mut ChromaApp, ui: &mut egui::Ui) {
     #[cfg(target_os = "macos")]
-    if !crate::screen::screen_capture_permission::is_granted() {
+    {
         let t = get_text(app.lang);
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            ui.add_space(14.0);
-            ui.vertical(|ui| {
-                ui.label(
-                    RichText::new(t.perm_screen_title)
-                        .color(Color32::from_rgb(230, 120, 40))
-                        .strong()
-                        .size(12.0),
-                );
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(t.perm_screen_hint).size(11.0).weak());
-                    if ui.small_button(t.perm_screen_btn).clicked() {
-                        crate::screen::screen_capture_permission::request();
-                    }
+        if !crate::screen::screen_capture_permission::is_granted() {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.add_space(14.0);
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new(t.perm_screen_title)
+                            .color(Color32::from_rgb(230, 120, 40))
+                            .strong()
+                            .size(12.0),
+                    );
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(t.perm_screen_hint).size(11.0).weak());
+                        if ui.small_button(t.perm_screen_btn).clicked() {
+                            crate::screen::screen_capture_permission::request();
+                        }
+                    });
                 });
             });
-        });
+        }
+        if !crate::screen::accessibility_permission::is_granted() {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.add_space(14.0);
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new(t.perm_ax_title)
+                            .color(Color32::from_rgb(230, 120, 40))
+                            .strong()
+                            .size(12.0),
+                    );
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(t.perm_ax_hint).size(11.0).weak());
+                        if ui.small_button(t.perm_screen_btn).clicked() {
+                            // 首次触发系统引导弹窗；已拒绝过则直接打开设置面板
+                            if !crate::screen::accessibility_permission::request() {
+                                crate::screen::accessibility_permission::open_settings();
+                            }
+                        }
+                    });
+                });
+            });
+        }
     }
     #[cfg(not(target_os = "macos"))]
     {

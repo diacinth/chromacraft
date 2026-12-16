@@ -192,6 +192,8 @@ pub mod mouse_grab {
     static GRABBED: AtomicBool = AtomicBool::new(false);
     static CLICK: OnceLock<Mutex<Option<(i32, i32)>>> = OnceLock::new();
     static ESC: AtomicBool = AtomicBool::new(false);
+    // ESC 硬件监听是否已成功启动（设置页据“未启动”提示加 input 组）
+    static ESC_LISTENER: AtomicBool = AtomicBool::new(false);
     // 滚轮档位增量累积（X11 滚轮即 ButtonPress 4/5，已被 grab 独占）
     static SCROLL: AtomicI32 = AtomicI32::new(0);
 
@@ -243,6 +245,7 @@ pub mod mouse_grab {
             if !ok || (key_bits[0] & (1 << KEY_ESC)) == 0 {
                 continue;
             }
+            ESC_LISTENER.store(true, Ordering::SeqCst);
             std::thread::spawn(move || {
                 // input_event：timeval(2*usize) + type(2B) + code(2B) + value(4B)，随平台字长自适应
                 let off = ptr_size * 2;
@@ -260,6 +263,27 @@ pub mod mouse_grab {
                 }
             });
         }
+    }
+
+    /// ESC 硬件监听是否因权限不足未能启动（设置页据此显示 input 组提示）。
+    /// 直接探测键盘设备可读性而非缓存启动结果：usermod 加组后无需重启系统，
+    /// 重开软件（新登录会话）即生效；未进取色态监听未启动时也能正确判定
+    pub fn esc_listener_denied() -> bool {
+        if ESC_LISTENER.load(Ordering::SeqCst) {
+            return false;
+        }
+        // /dev/input/by-path 软链指向真实 event 节点：*-kbd 即键盘，
+        // 避免把鼠标/电源键等其它 EV_ESC 设备可读误判为有权限
+        let Ok(links) = std::fs::read_dir("/dev/input/by-path") else {
+            return true;
+        };
+        for link in links.flatten() {
+            let name = link.file_name().to_string_lossy().into_owned();
+            if name.contains("kbd") && std::fs::File::open(link.path()).is_ok() {
+                return false;
+            }
+        }
+        true
     }
 
     /// 取回并清除 ESC 按下标记（硬件事件通道）
@@ -372,6 +396,49 @@ unsafe extern "C" {
     // 屏幕录制权限（macOS 10.15+）：未授权时 CGDisplay::screenshot 只能截到壁纸
     fn CGPreflightScreenCaptureAccess() -> bool;
     fn CGRequestScreenCaptureAccess() -> bool;
+    // 辅助功能权限（macOS 10.9+）：未授权时 CGEventTap 创建失败，取色点击会穿透
+    fn AXIsProcessTrustedWithOptions(options: core_foundation::dictionary::CFDictionaryRef) -> bool;
+}
+
+/// 辅助功能权限检测与引导（仅 macOS；取色拦截 CGEventTap 需要）
+#[cfg(target_os = "macos")]
+pub mod accessibility_permission {
+    /// 是否已授权；不缓存（系统设置里开关即时生效，无需重启应用）
+    pub fn is_granted() -> bool {
+        unsafe { super::AXIsProcessTrustedWithOptions(std::ptr::null()) }
+    }
+
+    /// 触发系统授权引导弹窗（仅首次；已拒绝过则静默），返回当前是否已授权
+    pub fn request() -> bool {
+        use core_foundation::base::TCFType;
+        use core_foundation::boolean::CFBoolean;
+        use core_foundation::dictionary::CFDictionary;
+        use core_foundation::string::CFString;
+        // options 键名即 kAXTrustedCheckOptionPrompt 的值（ApplicationServices 常量，
+        // 避免为此引入 ApplicationServices framework 链接）
+        let key = CFString::new("AXTrustedCheckOptionPrompt");
+        let opts = CFDictionary::from_CFType_pairs(&[(key, CFBoolean::true_value().as_CFType())]);
+        unsafe { super::AXIsProcessTrustedWithOptions(opts.as_concrete_TypeRef()) }
+    }
+
+    /// 打开系统设置的辅助功能面板（引导用户手动勾选）
+    pub fn open_settings() {
+        use core_foundation::base::TCFType;
+        use core_foundation::string::CFString;
+        use core_foundation::url::{CFURL, kCFURLPOSIXPathStyle};
+        #[link(name = "CoreServices", kind = "framework")]
+        unsafe extern "C" {
+            fn LSOpenCFURLRef(url: core_foundation::url::CFURLRef, out: *mut core_foundation::url::CFURLRef) -> i32;
+        }
+        let url = CFURL::from_file_system_path(
+            CFString::new("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"),
+            kCFURLPOSIXPathStyle,
+            false,
+        );
+        unsafe {
+            LSOpenCFURLRef(url.as_concrete_TypeRef(), std::ptr::null_mut());
+        }
+    }
 }
 
 /// 屏幕录制权限检测与引导（仅 macOS 需要，其它平台无此概念）
@@ -387,6 +454,181 @@ pub mod screen_capture_permission {
     /// 触发系统授权弹窗并打开系统设置引导；返回当前是否已授权
     pub fn request() -> bool {
         unsafe { super::CGRequestScreenCaptureAccess() }
+    }
+}
+
+/// macOS 取色态输入拦截（CGEventTap，需“辅助功能”权限）：
+/// 吞掉左键与滚轮——左键经槽位回传作取色确认（不穿透激活下层窗口），
+/// 滚轮经槽位回传调采样档（不滚动下层应用）。无权限时 tap 创建失败，
+/// 静默降级回轮询+egui 原生输入（历史行为）；ESC 仍走 CGEventSourceKeyState 轮询。
+/// tap 创建后常驻：stop 仅让回调直通（CF 事件源无安全移除 API，反复装卸
+/// 有 runloop 悬垂引用风险），start/stop 只翻转 ACTIVE
+#[cfg(target_os = "macos")]
+pub mod macos_hook {
+    use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+    use std::sync::mpsc::{Receiver, SyncSender};
+    use std::sync::{Mutex, OnceLock};
+
+    static ACTIVE: AtomicBool = AtomicBool::new(false);
+    static SCROLL: AtomicI32 = AtomicI32::new(0);
+    static CLICK: OnceLock<(SyncSender<()>, Mutex<Receiver<()>>)> = OnceLock::new();
+    // 首次安装失败标记：无权限时 CGEventTap 创建失败，需等授权后重试；
+    // 成功过的 tap 常驻不再重装
+    static FAILED_ONCE: AtomicBool = AtomicBool::new(false);
+    // tap 就绪标记（tap 线程创建成功后写入）：is_active 据此判定，
+    // 创建失败/未就绪时取色回退轮询（同 Windows 钩子语义）
+    static READY: AtomicBool = AtomicBool::new(false);
+    // tap 的 mach port 裸引用（仅 tap 线程读写）：供超时禁用回调里重新启用；
+    // tap 常驻进程生命周期，不存在悬垂使用
+    static TAP_PORT: std::sync::atomic::AtomicPtr<std::ffi::c_void> =
+        std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+
+    fn click_channel() -> &'static (SyncSender<()>, Mutex<Receiver<()>>) {
+        CLICK.get_or_init(|| {
+            let (tx, rx) = std::sync::mpsc::sync_channel(8);
+            (tx, Mutex::new(rx))
+        })
+    }
+
+    // CFRunLoopTimer 的 callout 是普通 extern "C" fn（非 Option、非 unsafe）
+    extern "C" fn noop_timer(
+        _timer: core_foundation::runloop::CFRunLoopTimerRef,
+        _info: *mut std::ffi::c_void,
+    ) {
+    }
+
+    /// 请求安装（幂等，可在取色态每帧调用）：首次调用起后台线程自建
+    /// CFRunLoop 挂 tap（触发系统辅助功能授权引导），此后只翻转 ACTIVE
+    pub fn start() {
+        static SPAWNED: AtomicBool = AtomicBool::new(false);
+        // 上次创建失败（无权限）且现已授权：允许重新 spawn 重试；
+        // AXIsProcessTrustedWithOptions 每次取色仅调一次，开销可忽略
+        if FAILED_ONCE.load(Ordering::SeqCst) {
+            if !super::accessibility_permission::is_granted() {
+                return;
+            }
+            FAILED_ONCE.store(false, Ordering::SeqCst);
+            SPAWNED.store(false, Ordering::SeqCst);
+        }
+        // 消费旧槽位残留，避免上次取色的迟到点击误确认
+        while try_recv_click().is_ok() {}
+        SCROLL.store(0, Ordering::SeqCst);
+        ACTIVE.store(true, Ordering::SeqCst);
+        if SPAWNED.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        std::thread::spawn(|| {
+            use core_foundation::base::TCFType;
+            use core_foundation::runloop::{CFRunLoop, CFRunLoopTimer, CFRunLoopTimerContext};
+            use core_graphics::event::{
+                CallbackResult, CGEventTap, CGEventTapLocation, CGEventTapOptions,
+                CGEventTapPlacement, CGEventType, EventField,
+            };
+
+            let tap = CGEventTap::new(
+                CGEventTapLocation::HID,
+                CGEventTapPlacement::HeadInsertEventTap,
+                CGEventTapOptions::Default,
+                vec![
+                    CGEventType::LeftMouseDown,
+                    CGEventType::LeftMouseUp,
+                    CGEventType::ScrollWheel,
+                ],
+                |_proxy, etype, event| {
+                    if !ACTIVE.load(Ordering::SeqCst) {
+                        return CallbackResult::Keep;
+                    }
+                    match etype {
+                        CGEventType::LeftMouseDown => {
+                            let _ = click_channel().0.try_send(());
+                            CallbackResult::Drop
+                        }
+                        CGEventType::LeftMouseUp => CallbackResult::Drop,
+                        CGEventType::ScrollWheel => {
+                            let dy = event.get_integer_value_field(EventField::SCROLL_WHEEL_EVENT_DELTA_AXIS_1);
+                            if dy != 0 {
+                                SCROLL.fetch_add(if dy > 0 { 1 } else { -1 }, Ordering::SeqCst);
+                            }
+                            CallbackResult::Drop
+                        }
+                        // 系统超时/用户输入禁用 tap：立即重新启用，避免拦截静默失效
+                        CGEventType::TapDisabledByTimeout | CGEventType::TapDisabledByUserInput => {
+                            let port = TAP_PORT.load(Ordering::SeqCst);
+                            if !port.is_null() {
+                                unsafe { CGEventTapEnable(port.cast(), true) };
+                            }
+                            CallbackResult::Keep
+                        }
+                        _ => CallbackResult::Keep,
+                    }
+                },
+            );
+            // 无辅助功能权限：tap 创建失败，标记待授权后重试；
+            // is_active 保持 false，降级回轮询判定
+            let Ok(tap) = tap else {
+                FAILED_ONCE.store(true, Ordering::SeqCst);
+                return;
+            };
+            let Ok(source) = tap.mach_port().create_runloop_source(0) else {
+                FAILED_ONCE.store(true, Ordering::SeqCst);
+                return;
+            };
+            TAP_PORT.store(tap.mach_port().as_concrete_TypeRef().cast(), Ordering::SeqCst);
+            let rl = CFRunLoop::get_current();
+            unsafe {
+                rl.add_source(&source, core_foundation::runloop::kCFRunLoopCommonModes);
+            }
+            // 200ms 周期定时器作看门狗：保证 runloop 不因无事件长睡
+            let timer = CFRunLoopTimer::new(
+                0.0,
+                0.2,
+                0,
+                0,
+                noop_timer,
+                std::ptr::null_mut::<CFRunLoopTimerContext>(),
+            );
+            unsafe {
+                rl.add_timer(&timer, core_foundation::runloop::kCFRunLoopCommonModes);
+            }
+            tap.enable();
+            READY.store(true, Ordering::SeqCst);
+            // tap 常驻本线程 runloop 直至进程退出；stop 后回调直通（Keep），
+            // 事件原样下发，开销可忽略
+            loop {
+                let _ = CFRunLoop::run_in_mode(
+                    unsafe { core_foundation::runloop::kCFRunLoopDefaultMode },
+                    std::time::Duration::from_millis(200),
+                    false,
+                );
+            }
+        });
+    }
+
+    /// 卸载拦截（幂等）：回调改直通并排空槽位，避免下次取色误触发
+    pub fn stop() {
+        ACTIVE.store(false, Ordering::SeqCst);
+        SCROLL.store(0, Ordering::SeqCst);
+        while try_recv_click().is_ok() {}
+    }
+
+    /// 拦截是否就绪（未就绪时取色应回退到轮询判定，避免无法取色）
+    pub fn is_active() -> bool {
+        READY.load(Ordering::SeqCst)
+    }
+
+    /// 取走一次被拦截的左键点击（取色确认信号）
+    pub fn try_recv_click() -> Result<(), std::sync::mpsc::TryRecvError> {
+        click_channel().1.lock().unwrap().try_recv()
+    }
+
+    /// 取走并清零滚轮档位增量
+    pub fn take_scroll() -> i32 {
+        SCROLL.swap(0, Ordering::SeqCst)
+    }
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGEventTapEnable(tap: core_foundation::mach_port::CFMachPortRef, enable: bool);
     }
 }
 

@@ -5,7 +5,7 @@ use crate::ui::detail::render_detail_view;
 use crate::ui::events::handle_system_events;
 use crate::ui::loupe::render_loupe_view;
 use directories::ProjectDirs;
-use eframe::egui::{self, Vec2};
+use eframe::egui::{self, Pos2, Vec2};
 use global_hotkey::{hotkey::Modifiers, GlobalHotKeyManager};
 use global_hotkey::hotkey::HotKey;
 use serde::{Deserialize, Serialize};
@@ -17,6 +17,12 @@ pub enum AppMode {
     Picking,
     Detail,
 }
+
+/// 历史色上限：色点 18px 单行可容 20 个（12+20×18+19×2=410 < 430）
+pub const HISTORY_LIMIT: usize = 20;
+
+/// 导出结果一次性槽位：(是否成功, 导出色数)，后台线程写入、UI 帧 take
+pub type ExportSlot = std::sync::Arc<std::sync::Mutex<Option<(bool, usize)>>>;
 
 #[derive(PartialEq, Clone, Copy)]
 pub enum PaletteInputMode {
@@ -32,7 +38,7 @@ pub enum CloseAction {
     Quit,
 }
 
-/// 取色后自动复制的颜色格式（与详情页五种格式卡一一对应）
+/// 取色后自动复制的颜色格式（前五种对应详情页格式卡；开发者格式仅复制通道）
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug, Default)]
 pub enum CopyFormat {
     #[default]
@@ -41,15 +47,21 @@ pub enum CopyFormat {
     Hsl,
     Hsv,
     Cmyk,
+    Android,
+    SwiftUi,
+    Flutter,
 }
 
 impl CopyFormat {
-    pub const ALL: [CopyFormat; 5] = [
+    pub const ALL: [CopyFormat; 8] = [
         CopyFormat::Hex,
         CopyFormat::Rgb,
         CopyFormat::Hsl,
         CopyFormat::Hsv,
         CopyFormat::Cmyk,
+        CopyFormat::Android,
+        CopyFormat::SwiftUi,
+        CopyFormat::Flutter,
     ];
 
     pub fn label(self) -> &'static str {
@@ -59,10 +71,13 @@ impl CopyFormat {
             CopyFormat::Hsl => "HSL",
             CopyFormat::Hsv => "HSV",
             CopyFormat::Cmyk => "CMYK",
+            CopyFormat::Android => "Android",
+            CopyFormat::SwiftUi => "SwiftUI",
+            CopyFormat::Flutter => "Flutter",
         }
     }
 
-    /// 按该格式生成颜色文本（与详情页格式卡同源）
+    /// 按该格式生成颜色文本（前五种与详情页格式卡同源）
     pub fn format_color(self, c: &ColorModel) -> String {
         match self {
             CopyFormat::Hex => c.to_hex(),
@@ -70,6 +85,9 @@ impl CopyFormat {
             CopyFormat::Hsl => c.to_hsl_str(),
             CopyFormat::Hsv => c.to_hsv_str(),
             CopyFormat::Cmyk => c.to_cmyk_str(),
+            CopyFormat::Android => c.to_android_str(),
+            CopyFormat::SwiftUi => c.to_swiftui_str(),
+            CopyFormat::Flutter => c.to_flutter_str(),
         }
     }
 }
@@ -258,6 +276,9 @@ pub struct AppConfig {
     // WCAG 对比背景色（默认黑）
     #[serde(default = "default_wcag_bg")]
     pub wcag_bg: ColorModel,
+    // 已跳过的新版本号：更新弹窗不再主动打扰该版本（关于区提示保留）
+    #[serde(default)]
+    pub skipped_version: Option<String>,
 }
 
 fn default_wcag_bg() -> ColorModel {
@@ -285,10 +306,11 @@ pub struct ChromaApp {
     // Wayland 托盘隐藏态：同样缩成 1x1 透明小窗（Wayland 无法隐藏/最小化窗口）
     #[cfg(target_os = "linux")]
     pub wayland_hidden: bool,
-    // Wayland 隐藏后是否已失焦：唤回只认“失焦→重新获焦”跳变
-    // （缩窗后 compositor 可能保持焦点，稳态焦点不能当唤回信号）
+    // Wayland 隐藏时刻：winit Wayland 不上报焦点事件（focused 恒为 false 不可用），
+    // Dash/Alt-Tab 唤回改用“隐藏后首个鼠标按下”判定；保护期内忽略
+    // （缩窗过渡帧/compositor 自动行为可能伴随瞬时输入，防闪弹）
     #[cfg(target_os = "linux")]
-    pub wayland_focus_lost: bool,
+    pub wayland_hidden_since: Option<std::time::Instant>,
     pub theme_preference: ThemePreference,
 
     pub hex_input: String,
@@ -321,6 +343,16 @@ pub struct ChromaApp {
     pub wcag_bg_pick_active: bool,
     // 方向键连续微调节流：下次允许的步进时刻（首按立即，250ms 后每 50ms 一步）
     pub arrow_repeat_at: Option<std::time::Instant>,
+    // 放大镜窗口上次下发的 (位置, 尺寸)：仅变化时发 viewport 命令（X11 防抖动）
+    pub last_loupe_rect: Option<(Pos2, Vec2)>,
+    // --tray 启动（开机自启）：首帧隐藏进托盘不弹窗，处理后置 false
+    pub start_in_tray: bool,
+    // 更新检查结果（事件泵低频 take）：主动弹窗 + 设置关于区橙字提示
+    pub update_info: Option<crate::update::UpdateInfo>,
+    // 新版本主动弹窗（跳过此版本后不再弹；取色态延迟到回详情页再弹）
+    pub show_update_dialog: bool,
+    // 已跳过的版本号（持久化；重启后同版本不再打扰）
+    pub skipped_version: Option<String>,
     pub show_reset_confirm: bool,
 
     pub rgb_cache: (u8, u8, u8),
@@ -329,6 +361,9 @@ pub struct ChromaApp {
     pub cmyk_cache: (f32, f32, f32, f32),
 
     pub toast_msg: Option<(String, std::time::Instant)>,
+    // 导出结果一次性槽位（后台线程对话框+写文件）：(是否成功, 导出色数)，
+    // UI 帧轮询 take 后弹 toast；取消对话框槽位永远为空，静默
+    pub pending_export: Option<ExportSlot>,
     // 热键管理器句柄：持有期间保持全局热键注册有效（从不读取，但不可提前释放）
     #[allow(dead_code)]
     pub hotkey_manager: Option<GlobalHotKeyManager>,
@@ -336,6 +371,13 @@ pub struct ChromaApp {
     pub pick_start_time: Option<std::time::Instant>,
     // 窗口可见性追踪（与 ViewportCommand::Visible 同步维护，用于后台心跳降频）
     pub window_visible: bool,
+    // 最小化追踪：最小化期间提交空帧不画 UI，避免最小化/睡眠后 GPU 异常时
+    // 大量网格提交触发 egui-wgpu staging buffer panic；恢复时重绘一帧即回
+    pub window_minimized: bool,
+    // macOS 权限授权状态缓存（屏幕录制, 辅助功能）：变化时重发详情窗尺寸，
+    // 保证授权横幅出现/消失后面板高度跟随
+    #[cfg(target_os = "macos")]
+    pub last_perm_granted: Option<(bool, bool)>,
 
     // 托盘菜单项句柄：语言切换时实时同步菜单文案
     pub tray_show_item: Option<muda::MenuItem>,
@@ -366,21 +408,21 @@ impl Default for ChromaApp {
         let initial = ColorModel::new(10, 86, 135);
         let mut history = VecDeque::new();
 
-        let (theme, lang, close_action, hotkey_config, auto_copy, copy_format, loupe_radius, show_wcag, wcag_bg) = if let Some(cfg) = config {
+        let (theme, lang, close_action, hotkey_config, auto_copy, copy_format, loupe_radius, show_wcag, wcag_bg, skipped_version) = if let Some(cfg) = config {
             for c in cfg.history {
                 history.push_back(c);
             }
             if history.is_empty() {
                 history.push_back(initial);
             }
-            (cfg.theme, cfg.lang, cfg.close_action, cfg.hotkey, cfg.auto_copy, cfg.copy_format, cfg.loupe_radius.clamp(1, 7), cfg.show_wcag, cfg.wcag_bg)
+            (cfg.theme, cfg.lang, cfg.close_action, cfg.hotkey, cfg.auto_copy, cfg.copy_format, cfg.loupe_radius.clamp(1, 7), cfg.show_wcag, cfg.wcag_bg, cfg.skipped_version)
         } else {
             history.push_back(initial);
             history.push_back(ColorModel::new(235, 87, 87));
             history.push_back(ColorModel::new(39, 174, 96));
             history.push_back(ColorModel::new(242, 201, 76));
             history.push_back(ColorModel::new(155, 81, 224));
-            (ThemePreference::Light, Language::Zh, None, HotkeyConfig::default(), false, CopyFormat::default(), 3, false, ColorModel::new(0, 0, 0))
+            (ThemePreference::Light, Language::Zh, None, HotkeyConfig::default(), false, CopyFormat::default(), 3, false, ColorModel::new(0, 0, 0), None)
         };
 
         let active_color = *history.front().unwrap_or(&initial);
@@ -417,7 +459,7 @@ impl Default for ChromaApp {
             #[cfg(target_os = "linux")]
             wayland_hidden: false,
             #[cfg(target_os = "linux")]
-            wayland_focus_lost: false,
+            wayland_hidden_since: None,
             theme_preference: theme,
             hex_input: String::new(),
             rgb_input: String::new(),
@@ -438,16 +480,25 @@ impl Default for ChromaApp {
             wcag_bg,
             wcag_bg_pick_active: false,
             arrow_repeat_at: None,
+            last_loupe_rect: None,
+            start_in_tray: std::env::args().any(|a| a == "--tray"),
+            update_info: None,
+            show_update_dialog: false,
+            skipped_version,
             show_reset_confirm: false,
             rgb_cache: (active_color.r, active_color.g, active_color.b),
             hsv_cache: (h_hsv.round(), s_hsv.round(), v_hsv.round()),
             hsl_cache: (h_hsl.round(), s_hsl.round(), l_hsl.round()),
             cmyk_cache: active_color.to_cmyk(),
             toast_msg: None,
+            pending_export: None,
             hotkey_manager: None,
             hotkey: None,
             pick_start_time: Some(std::time::Instant::now()),
             window_visible: true,
+            window_minimized: false,
+            #[cfg(target_os = "macos")]
+            last_perm_granted: None,
             tray_show_item: None,
             tray_pick_item: None,
             tray_quit_item: None,
@@ -510,6 +561,7 @@ impl ChromaApp {
             loupe_radius: self.loupe_radius,
             show_wcag: self.show_wcag,
             wcag_bg: self.wcag_bg,
+            skipped_version: self.skipped_version.clone(),
         };
 
         if let Ok(json) = serde_json::to_string_pretty(&cfg) {
@@ -529,12 +581,16 @@ impl ChromaApp {
         self.theme_preference == ThemePreference::Dark
     }
 
-    /// 统一优雅退出出口：落盘配置 → 卸载鼠标钩子 → 销毁托盘图标 → 关闭窗口
+    /// 统一优雅退出出口：落盘配置 → 卸载输入拦截 → 销毁托盘图标 → 关闭窗口
     /// 硬退兜底由 main.rs 的 watchdog 线程负责，避免 Close 流程卡死导致退不掉
     pub fn request_quit(&mut self, ctx: &eframe::egui::Context) {
         self.save_config();
         #[cfg(target_os = "windows")]
         crate::screen::mouse_hook::stop();
+        #[cfg(target_os = "linux")]
+        crate::screen::mouse_grab::stop();
+        #[cfg(target_os = "macos")]
+        crate::screen::macos_hook::stop();
         if let Some(tray) = self.tray_icon.take() {
             drop(tray);
         }
@@ -572,6 +628,40 @@ impl ChromaApp {
         }
     }
 
+    /// 事件泵：热键/托盘/唤醒/心跳的唯一处理入口。
+    /// 隐藏/最小化/遮挡时 eframe 只跑 logic() 不跑 ui()（eframe 0.38），
+    /// 若只挂在 ui() 里，藏进托盘后所有唤醒入口全部失效
+    pub fn pump_events(&mut self, ctx: &egui::Context) {
+        // 心跳保底：前台 50ms（取色态由 loupe 每帧 request_repaint 保证跟手）；
+        // 藏进托盘/最小化时放宽到 500ms，降低后台功耗
+        // （托盘/热键事件均通过 request_repaint 主动唤醒，不受降频影响）
+        let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
+        let heartbeat = if self.window_visible && !minimized { 50 } else { 500 };
+        ctx.request_repaint_after(std::time::Duration::from_millis(heartbeat));
+        handle_system_events(self, ctx);
+        // 更新检查结果低频取走（后台线程启动后最多写入一次）：
+        // 非跳过版本安排主动弹窗（取色/隐藏态延迟到回详情页，见 render_detail_view）
+        if let Some(info) = crate::update::take_result() {
+            if self.skipped_version.as_deref() != Some(info.version.as_str()) {
+                self.show_update_dialog = true;
+            }
+            self.update_info = Some(info);
+        }
+        // macOS 授权横幅：权限在系统设置里开关后面板高度需跟随变化
+        // （横幅渲染与 detail_window_size 同源判定，变化时重发一次尺寸）
+        #[cfg(target_os = "macos")]
+        if self.mode == AppMode::Detail && self.window_visible {
+            let granted = (
+                crate::screen::screen_capture_permission::is_granted(),
+                crate::screen::accessibility_permission::is_granted(),
+            );
+            if self.last_perm_granted != Some(granted) {
+                self.last_perm_granted = Some(granted);
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(self.detail_window_size()));
+            }
+        }
+    }
+
     /// 按当前语言刷新托盘菜单文案与图标悬浮提示（启动时与语言切换时调用）
     pub fn sync_tray_menu_texts(&self) {
         let t = crate::i18n::get_text(self.lang);
@@ -587,8 +677,12 @@ impl ChromaApp {
         }
         if let Some(tray) = &self.tray_icon {
             // Xfce 面板只显示 ToolTip.title（映射自 Title 属性），description 单独存在时会被忽略，
-            // 故 title 与 tooltip 必须同时设置；Windows 忽略 title，macOS 两者均不展示
+            // 故 title 与 tooltip 必须同时设置；Windows 忽略 title。
+            // macOS 的 title 会直接渲染在菜单栏图标旁（变成图标+文字），置空只留图标
+            #[cfg(not(target_os = "macos"))]
             tray.set_title(Some(t.app_name));
+            #[cfg(target_os = "macos")]
+            tray.set_title(Some(""));
             let _ = tray.set_tooltip(Some(t.app_name));
         }
     }
@@ -613,7 +707,7 @@ impl ChromaApp {
         self.temp_palette_color = color;
         self.sync_inputs_from_color();
         if !self.history.contains(&color) {
-            if self.history.len() >= 7 {
+            if self.history.len() >= HISTORY_LIMIT {
                 self.history.pop_back();
             }
             self.history.push_front(color);
@@ -648,18 +742,24 @@ impl ChromaApp {
     }
 
     pub fn detail_window_size(&self) -> Vec2 {
-        // macOS 未授权时额外留出权限引导横幅的高度
+        // macOS 未授权时额外留出权限引导横幅的高度（每种权限一条）
         #[allow(unused_mut)]
         let mut extra = 0.0;
         #[cfg(target_os = "macos")]
-        if !crate::screen::screen_capture_permission::is_granted() {
-            extra = 46.0;
+        {
+            if !crate::screen::screen_capture_permission::is_granted() {
+                extra += 46.0;
+            }
+            if !crate::screen::accessibility_permission::is_granted() {
+                extra += 46.0;
+            }
         }
         let h = self.detail_panel_height();
         if self.show_palette_window {
             Vec2::new(975.0, h + extra)
         } else if self.show_settings_window {
-            Vec2::new(790.0, h + extra)
+            // 880 = 左 430 + 分隔 9 + 设置面板（英文关于行最长：应用名+版本+更新提示+右边距）
+            Vec2::new(880.0, h + extra)
         } else {
             Vec2::new(430.0, h + extra)
         }
@@ -680,13 +780,14 @@ impl ChromaApp {
 }
 
 impl ChromaApp {
-    /// Wayland 托盘隐藏：winit 在 Wayland 上 set_visible/minimized 均为空操作，
+    /// Wayland 托盘隐藏：winit 在 Wayland 上 set_visible 是空操作，
+    /// set_minimized(false) 也是空操作（xdg 协议只能最小化不能恢复，不可用），
     /// 缩成 1x1 透明小窗 + 空帧实现等效隐藏；其它平台走原生 Visible(false)
     pub fn hide_window(&mut self, ctx: &egui::Context) {
         #[cfg(target_os = "linux")]
         if crate::screen::wayland_session::is_wayland() {
             self.wayland_hidden = true;
-            self.wayland_focus_lost = false;
+            self.wayland_hidden_since = Some(std::time::Instant::now());
             ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
             ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(1.0, 1.0)));
             self.window_visible = false;
@@ -698,7 +799,27 @@ impl ChromaApp {
 }
 
 impl eframe::App for ChromaApp {
+    /// 窗口不可见（隐藏/最小化/遮挡）时 eframe 跳过 ui() 只调本钩子：
+    /// 事件泵必须在这里也跑，否则托盘/热键永远无法唤回窗口
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.pump_events(ctx);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // --tray 启动（开机自启）：首帧直接隐藏进托盘，不进取色不弹窗；
+        // 后续热键/托盘唤起走常规路径（initial_launch 保持 true，ESC 可退回托盘）
+        if self.start_in_tray {
+            self.start_in_tray = false;
+            self.hide_window(ui.ctx());
+            // Wayland 首帧视口同步会重新 Visible(true)：预置已同步跳过；
+            // 首帧窗口尚未映射，尺寸请求可能被 compositor 忽略，
+            // 隐藏态分支里会校验实际尺寸并重试（--tray 首帧即隐藏的关键）
+            #[cfg(target_os = "linux")]
+            {
+                self.wayland_viewport_synced = true;
+            }
+        }
+
         // 录制态兜底：面板不再渲染（关面板/开模态/切模式）时自动退出录制并恢复热键，
         // 避免热键停留在注销状态
         if self.hotkey_recording && (self.mode != AppMode::Detail || !self.show_settings_window) {
@@ -710,6 +831,20 @@ impl eframe::App for ChromaApp {
             self.synced_title_lang = Some(self.lang);
             let title = crate::i18n::get_text(self.lang).app_name;
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Title(title.to_string()));
+        }
+
+        // 最小化：只跑事件心跳（热键/托盘唤起仍可用），提交空帧不画 UI。
+        // 否则睡眠/显卡重置后恢复瞬间整面板网格提交，wgpu 分配 staging buffer
+        // 失败会在 egui-wgpu 内部直接 panic 杀掉进程；恢复后下一帧自动重绘
+        let minimized = ui.ctx().input(|i| i.viewport().minimized).unwrap_or(false);
+        if minimized {
+            self.window_minimized = true;
+            handle_system_events(self, ui.ctx());
+            return;
+        }
+        if self.window_minimized {
+            self.window_minimized = false;
+            ui.ctx().request_repaint();
         }
 
         // Wayland 启动即以详情面板示人：首帧把 130x40 初始小窗扩到详情尺寸并取消置顶
@@ -729,14 +864,23 @@ impl eframe::App for ChromaApp {
             let ctx = ui.ctx().clone();
             if self.wayland_pending_pick {
                 ctx.request_repaint();
-                handle_system_events(self, &ctx);
+                self.pump_events(&ctx);
                 let theme = ThemeColors::new(self.is_dark_mode());
                 if self.mode == AppMode::Picking {
                     render_loupe_view(self, ui, theme);
                 }
             } else {
                 // 托盘隐藏态：500ms 心跳轮询唤醒事件（与 Windows 隐藏态一致）
-                handle_system_events(self, &ctx);
+                self.pump_events(&ctx);
+                // 首帧（--tray）窗口尚未映射时 1x1 尺寸请求可能被忽略：
+                // 校验实际尺寸，未缩到 1x1 则补发直至生效。
+                // 注意 Wayland 上 viewport().inner_rect 永远为 None，
+                // 必须用每帧由窗口表面尺寸填充的 raw.screen_rect
+                let size = ctx.input(|i| i.raw.screen_rect.map(|r| r.size()));
+                if size.map(|s| s.x > 2.0).unwrap_or(true) {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(1.0, 1.0)));
+                    ctx.request_repaint_after(std::time::Duration::from_millis(200));
+                }
             }
             return;
         }
@@ -751,7 +895,7 @@ impl eframe::App for ChromaApp {
         });
 
         // 1. 系统级热键、托盘与右键菜单事件分发
-        handle_system_events(self, ui.ctx());
+        self.pump_events(ui.ctx());
 
         // 2. 顶级视图路由
         match self.mode {

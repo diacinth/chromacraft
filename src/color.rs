@@ -260,6 +260,27 @@ impl ColorModel {
         Some(Self::from_cmyk(c, m, y, k))
     }
 
+    // ================= 开发者格式（仅自动复制通道，不加详情卡） =================
+    /// Android 颜色整数：0xAARRGGBB（不透明，大写）
+    pub fn to_android_str(self) -> String {
+        format!("0xFF{:02X}{:02X}{:02X}", self.r, self.g, self.b)
+    }
+
+    /// SwiftUI Color 构造器：分量归一化到 0.0-1.0，保留 3 位小数
+    pub fn to_swiftui_str(self) -> String {
+        format!(
+            "Color(red: {:.3}, green: {:.3}, blue: {:.3})",
+            self.r as f32 / 255.0,
+            self.g as f32 / 255.0,
+            self.b as f32 / 255.0
+        )
+    }
+
+    /// Flutter Color 构造器：0xAARRGGBB（不透明，大写）
+    pub fn to_flutter_str(self) -> String {
+        format!("Color(0xFF{:02X}{:02X}{:02X})", self.r, self.g, self.b)
+    }
+
     pub fn tint(&self, factor: f32) -> Color32 {
         let r = ((self.r as f32 * factor).clamp(0.0, 255.0)).round() as u8;
         let g = ((self.g as f32 * factor).clamp(0.0, 255.0)).round() as u8;
@@ -440,5 +461,19 @@ mod tests {
         let gray = ColorModel::new(118, 118, 118);
         let ratio = gray.contrast_ratio(white);
         assert!((4.54..4.55).contains(&ratio), "ratio = {ratio}");
+    }
+
+    // 6. 开发者格式：Android / SwiftUI / Flutter
+    #[test]
+    fn test_developer_formats() {
+        let c = ColorModel::new(1, 86, 176);
+        assert_eq!(c.to_android_str(), "0xFF0156B0");
+        assert_eq!(c.to_swiftui_str(), "Color(red: 0.004, green: 0.337, blue: 0.690)");
+        assert_eq!(c.to_flutter_str(), "Color(0xFF0156B0)");
+        // 极值：纯黑/纯白归一化边界
+        assert_eq!(ColorModel::new(0, 0, 0).to_android_str(), "0xFF000000");
+        assert_eq!(ColorModel::new(255, 255, 255).to_flutter_str(), "Color(0xFFFFFFFF)");
+        assert_eq!(ColorModel::new(0, 0, 0).to_swiftui_str(), "Color(red: 0.000, green: 0.000, blue: 0.000)");
+        assert_eq!(ColorModel::new(255, 255, 255).to_swiftui_str(), "Color(red: 1.000, green: 1.000, blue: 1.000)");
     }
 }
